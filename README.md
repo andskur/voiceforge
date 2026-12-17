@@ -43,15 +43,149 @@ Ingest can be run again with more sources at any time. Records are merged by id 
 
 # Getting the exports
 
-| Source | How | File to pass |
-| --- | --- | --- |
-| Gmail | Google Takeout, Mail only, choose the Sent label | the `.mbox` file |
-| Claude | Settings, Privacy, Export data | `conversations.json` |
-| ChatGPT | Settings, Data controls, Export data | `conversations.json` |
-| LinkedIn | Settings, Data privacy, Get a copy of your data: Messages, Comments, Shares | the zip or the unpacked folder |
-| Telegram | Telegram Desktop, Settings, Advanced, Export Telegram data, format JSON, no media | `result.json` |
+Put every export in an `exports/` folder inside the repository. That folder is git-ignored. None of the exports needs attachments, photos or other media, and leaving them out makes each one much smaller and faster.
 
-For Telegram, export only the chats where you write as yourself. For LinkedIn and Telegram, `own_names` in the config must match your name exactly as the export spells it.
+| Source | Wait | What voiceforge reads | Flag |
+| --- | --- | --- | --- |
+| Gmail | minutes to hours | mail you sent | `--gmail` |
+| Claude | minutes | your own messages in chats | `--chats` |
+| ChatGPT | minutes | your own messages in chats | `--chats` |
+| LinkedIn | minutes for messages, about a day for the rest | your messages, comments and posts | `--linkedin` |
+| Telegram | minutes | your own messages in the chats you pick | `--telegram` |
+
+## Gmail
+
+Uses Google Takeout, which exports mail as an mbox file.
+
+1. Sign in to the Google account and open [takeout.google.com](https://takeout.google.com).
+2. Click **Deselect all** at the top of the product list.
+3. Scroll to **Mail** and tick it.
+4. Click the button under it that reads **All Mail data included**. Untick **Include all messages in Mail**, tick only **Sent**, and confirm. Without this step you get your whole mailbox, which works but is far larger.
+5. Scroll to the bottom and click **Next step**.
+6. Keep **Send download link via email**, frequency **Export once**, file type **.zip**. Pick a file size of 4 GB or more so the mail is not split across files.
+7. Click **Create export**. Google emails a link when it is ready. Small mailboxes take minutes, large ones can take hours.
+8. Download and unzip. The file is at `Takeout/Mail/Sent.mbox`. Move it to `exports/`.
+
+```bash
+voiceforge ingest --gmail exports/Sent.mbox
+```
+
+Notes:
+
+- For a second mailbox, repeat the steps in that account and pass `--gmail` twice. List both addresses in `own_emails`.
+- If you exported the whole mailbox instead, pass that file. Voiceforge keeps only messages that carry the Sent label or come from an address in `own_emails`.
+- Google limits how many mail exports an account can start per day. If the button is refused, wait a day.
+- A Workspace administrator can switch Takeout off. If Mail is missing from the list, ask the administrator.
+
+## Claude
+
+1. Open Claude on the web or in the desktop app. The export is not offered in the phone apps.
+2. Open **Settings**, then **Privacy**.
+3. Click **Export data**.
+4. Wait for the email with the download link, then download and unzip.
+5. Move `conversations.json` to `exports/claude/`.
+
+```bash
+voiceforge ingest --chats exports/claude/conversations.json
+```
+
+Notes:
+
+- On a Team or Enterprise plan the button appears only after an owner allows members to export their own data.
+- Voiceforge reads only your own turns. Claude's answers are ignored. Turns that are mostly pasted material (code blocks, long pastes) are flagged `pasted` and set aside.
+
+## ChatGPT
+
+1. Sign in at [chatgpt.com](https://chatgpt.com).
+2. Open the profile menu, then **Settings**, then **Data controls**.
+3. Under **Export data**, click **Export**, then **Confirm export**.
+4. Wait for the email. The link in it expires after 24 hours, so download promptly.
+5. Unzip and move `conversations.json` to `exports/chatgpt/`.
+
+```bash
+voiceforge ingest --chats exports/chatgpt/conversations.json
+```
+
+Notes:
+
+- A large account can get several numbered conversation files instead of one. Pass each with its own `--chats`.
+- The export is not offered for Business or Enterprise workspaces.
+- `--chats` accepts both formats. Voiceforge tells Claude and ChatGPT files apart by their content.
+
+## LinkedIn
+
+Comments and posts are only in the larger archive, so request that one. The quick category list has messages but not comments or posts.
+
+1. On linkedin.com, click **Me** in the top bar, then **Settings & Privacy**.
+2. Open **Data privacy** in the left column.
+3. Under **How LinkedIn uses your data**, click **Get a copy of your data**.
+4. Choose the larger data archive (the first option, the one that includes connections, messages, posts and more).
+5. Click **Request archive** and confirm your password if asked.
+6. LinkedIn sends two emails. The first arrives within minutes with a partial archive that already holds `messages.csv`. The second arrives within about a day with the complete archive.
+7. Download the complete archive from the same page while the link is valid, which is 72 hours. Move the zip to `exports/`. There is no need to unzip it.
+
+```bash
+voiceforge ingest --linkedin exports/Complete_LinkedInDataExport.zip
+```
+
+Notes:
+
+- Voiceforge reads three files and ignores the rest: `messages.csv` (direct messages), `Comments.csv` (your comments) and `Shares.csv` (your posts).
+- To start sooner, run ingest on the first, partial archive for the messages, then run it again on the complete one. Records are merged, nothing is duplicated.
+- In `messages.csv` your own messages are found by the FROM column. Open the file, check how your name is spelled there, and put exactly that in `own_names`.
+- Sponsored messages and InMail from others are not yours and are skipped, since their FROM is someone else.
+
+## Telegram
+
+Needs Telegram Desktop from [desktop.telegram.org](https://desktop.telegram.org). The "Telegram" app from the Mac App Store has no export, and neither do the phone apps.
+
+Export only the chats where you write as yourself. Two ways:
+
+### One chat at a time
+
+1. Open the chat in Telegram Desktop.
+2. Click the three dots at the top right, then **Export chat history**.
+3. Untick every media type (photos, videos, voice messages, stickers, files).
+4. Set **Format** to **Machine-readable JSON**.
+5. Pick the folder and click **Export**.
+6. The result is a folder with `result.json`. Move the folder to `exports/telegram/` and give it a name you recognise.
+
+### Several chats at once
+
+1. Open **Settings**, then **Advanced**, then **Export Telegram data**.
+2. Keep **Account information** ticked. Voiceforge uses it to tell which messages are yours.
+3. Under chats, tick **Personal chats** and, if you want them, **Private groups**. Untick bots, public groups and channels.
+4. Untick every media type.
+5. Set the format to **Machine-readable JSON** and click **Export**.
+6. Move the resulting folder to `exports/telegram/`.
+
+```bash
+voiceforge ingest --telegram exports/telegram/result.json
+# several single-chat exports:
+voiceforge ingest --telegram exports/telegram/anna/result.json --telegram exports/telegram/team/result.json
+```
+
+Notes:
+
+- If you logged in to Telegram Desktop recently, Telegram makes you wait 24 hours before exporting, or confirm the request from another device.
+- A single-chat export has no account information, so your messages are matched by display name. Put your Telegram display name in `own_names`, spelled as it appears in the chat.
+- Forwarded messages and messages sent through bots are skipped, since you did not type them.
+- The several-chats export includes every personal chat. Look through the review list before packing and set aside any chat that does not sound like you.
+
+## After the exports
+
+Run ingest once with everything, or once per source as each export arrives:
+
+```bash
+voiceforge ingest \
+  --gmail exports/Sent.mbox \
+  --chats exports/claude/conversations.json \
+  --chats exports/chatgpt/conversations.json \
+  --linkedin exports/Complete_LinkedInDataExport.zip \
+  --telegram exports/telegram/result.json
+```
+
+The summary table shows, per register and language, how many records came in, how many are kept, and why the rest were set aside. If a source shows zero records, the usual cause is a name or address in `voiceforge.toml` that does not match the export.
 
 # The review step
 
