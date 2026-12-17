@@ -1,0 +1,12 @@
+# private material never belongs in this repository
+/data/
+/packs/
+/out/
+/exports/
+voiceforge.toml
+review.tsv
+*.mbox
+__pycache__/
+*.egg-info/
+.venv/
+/tests/tmp/

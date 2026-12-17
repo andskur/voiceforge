@@ -1,0 +1,24 @@
+# Copy to voiceforge.toml (git-ignored) and fill in.
+owner = "Your Name"
+# Every address you send mail from.
+own_emails = ["you@example.com"]
+# Every spelling of your name as it appears in LinkedIn and Telegram exports.
+own_names = ["Your Name"]
+
+[cutoff]
+# Text written after this date is kept only when it is short, because longer
+# recent text is more likely to be AI-drafted. Empty string means no cut-off.
+email = "2025-12-31"
+dm = ""
+comment = "2025-12-31"
+post = "2025-12-31"
+chat = ""
+short_words = 40
+
+[pack]
+name = "yourname"
+min_records = 8        # a register and language needs this many kept records
+bank_size = 60         # examples per register in the Claude skill
+inline_examples = 10   # examples per register in single-file targets
+inline_budget = 30000  # character budget for single-file targets
+heldout_share = 0.1
