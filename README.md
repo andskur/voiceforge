@@ -602,7 +602,7 @@ voiceforge markers                     # list and validate the base in use
 voiceforge markers --file other.json   # validate another file
 ```
 
-The base is one self-contained JSON file with its own version, documented in [docs/MARKERS.md](docs/MARKERS.md). To use a different copy, for example a checkout of a separate marker repository, set `markers_path` in `voiceforge.toml` or the `VOICEFORGE_MARKERS` environment variable.
+The base is one self-contained JSON file with its own version, documented in [docs/MARKERS.md](docs/MARKERS.md). It also lives in its own repository, `andskur/ai-human-markers`. To use a checkout of that repository in place of the bundled copy, set `markers_path` in `voiceforge.toml` or the `VOICEFORGE_MARKERS` environment variable.
 
 # What is built and what is not
 
@@ -621,7 +621,7 @@ Not done:
 
 - **Nothing has run on real data, a live model service or a real mailbox.** Every test uses generated exports, a stand-in model and a stand-in mailbox. The first real run will find differences.
 - **The hosted reply desk app is still paused.** That is the browser app with a Gmail connector, stopped at the spec stage. The local desk above is its engine.
-- **The marker base is prepared as its own repository** (`ai-human-markers`), kept private until you decide to open it. This repository carries a copy and can read another one through `markers_path`.
+- **The marker base is not public.** It has its own repository, `andskur/ai-human-markers`, with the JSON file, the format, a changelog and a standalone validator. It stays private until you decide to open it. This repository carries a copy of the same file and can read another one through `markers_path`. The two copies are kept in step by hand.
 
 # Limits
 
