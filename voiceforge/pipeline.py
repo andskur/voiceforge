@@ -14,7 +14,9 @@ from .records import Record, detect_lang, hash_id, wc, write_jsonl
 DEFAULTS = {
     "owner": "the author", "own_emails": [], "own_names": [],
     "cutoff": {"email": "", "dm": "", "comment": "", "post": "", "chat": "", "short_words": 40},
-    "pack": {"name": "voice", "min_records": 8, "bank_size": 60, "inline_examples": 10, "inline_budget": 30000, "heldout_share": 0.1},
+    "pack": {"name": "voice", "min_records": 8, "bank_size": 60, "inline_examples": 10, "inline_contrast": 2,
+             "contrast_per_group": 4, "inline_budget": 30000, "heldout_share": 0.1},
+    "models": {},
 }
 LONG = {"post": 600}
 

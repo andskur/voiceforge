@@ -2,17 +2,19 @@
 
 Turns a person's own writing into a voice pack, and compiles that pack into skills so AI assistants draft the way that person writes.
 
-Status: first version, 0.1.0. It reads four kinds of export, measures the writing, and produces a skill for Claude, a single-file skill for Grok Bot and a plain system prompt. The design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Status: 0.2.0. It reads four kinds of export, measures the writing, and produces a skill for Claude, a single-file skill for Grok Bot and a plain system prompt. It can also build default-against-real pairs with a model and measure the result on messages the skill has never seen. The design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-Everything runs on your machine. The corpus, the review list, the packs and the compiled skills are git-ignored and never belong in this repository.
+Ingest, review, pack, compile and check run on your machine and call nothing. The two optional steps, contrast and eval, send messages to the model you name. The corpus, the review list, the packs and the compiled skills are git-ignored and never belong in this repository.
 
 # What it does
 
 1. **Ingest** reads your exports and keeps only text you typed. Quoted history, signatures, forwarded text and other people's messages are stripped. What you were replying to is kept as a short excerpt.
 2. **Review** flags text that looks AI-drafted or does not represent you, and writes a list you can correct.
 3. **Pack** measures the kept text per register and language: length, greetings, sign-offs, sentence shape, punctuation, repeated phrases, and your own rate for each AI marker.
-4. **Compile** writes the skills, with your real messages inside as examples.
-5. **Check** compares any draft with your measured baseline and reports what deviates. It never rewrites.
+4. **Contrast** (optional, needs a model) has a model write some of your real messages again from a brief, and stores its default draft next to what you wrote, with the difference in two sentences.
+5. **Compile** writes the skills, with your real messages and the contrast pairs inside.
+6. **Eval** (optional, needs a model) has a model write the held-out messages again, with and without the skill, and measures both against what you really wrote.
+7. **Check** compares any draft with your measured baseline and reports what deviates. It never rewrites.
 
 Registers: email, direct messages, comments, posts, chat. One profile per register and language.
 
@@ -37,6 +39,15 @@ voiceforge review --apply review.tsv
 
 voiceforge pack                                # writes packs/<name>
 voiceforge compile --pack packs/<name>         # writes out/
+```
+
+With a model set up (see [Models](#models)):
+
+```bash
+voiceforge contrast --pack packs/<name> --model grok     # default-against-real pairs
+voiceforge compile  --pack packs/<name>                  # again, so the pairs are in the skills
+voiceforge eval     --pack packs/<name> --model grok --targets grok-bot --dry-run   # what it would send
+voiceforge eval     --pack packs/<name> --model grok --targets grok-bot --judge claude
 ```
 
 Ingest can be run again with more sources at any time. Records are merged by id and your review decisions are kept.
@@ -207,7 +218,7 @@ The cut-off exists because recent text is the most likely to be AI-drafted, and 
 out/
   claude/voice-<name>/          skill folder: SKILL.md plus one reference file per register
   claude/voice-<name>.skill     the same folder zipped, for upload
-  grok-bot/SKILL.md             one file with profiles and examples inline
+  grok-bot/SKILL.md             one file with profiles, contrast pairs and examples inline
   grok-bot/INSTALL.md           how to save it as a private skill on a Bot
   generic/system-prompt.md      the same text without a header, for any other assistant
 ```
@@ -215,6 +226,97 @@ out/
 Every skill has three modes. Draft writes from your examples and numbers. Correct fixes spelling and grammar in text you wrote and changes nothing else. Check reports how a text deviates from your baseline.
 
 The skills contain your real messages. Treat the `out/` folder as private.
+
+# Models
+
+Contrast and eval need a model. Add one or more to `voiceforge.toml`:
+
+```toml
+[models.grok]
+provider = "openai"                 # any OpenAI-compatible chat completions API
+base_url = "https://api.x.ai/v1"
+model = "grok-4.7"
+key_env = "XAI_API_KEY"             # the name of the environment variable that holds the key
+family = "grok"
+
+[models.claude]
+provider = "anthropic"
+model = "claude-sonnet-5-5"
+key_env = "ANTHROPIC_API_KEY"
+family = "claude"
+```
+
+| Provider | Calls |
+| --- | --- |
+| `anthropic` | the Anthropic Messages API |
+| `openai` | `POST <base_url>/chat/completions`, which xAI, OpenAI, OpenRouter and local servers such as Ollama accept |
+| `responses` | `POST <base_url>/responses`, for services that have retired chat completions |
+| `command` | a program on your machine: the prompt goes to standard input, the answer is read from standard output |
+| `manual` | nothing. The jobs are written to a file and the command stops until the answers are in |
+
+- Keys are read from the environment. They are never read from the config file and never written anywhere.
+- `family` says whose default a contrast pair shows. The Grok Bot skill prefers pairs made by a `grok` model, the Claude skill prefers `claude`. Run contrast once per family you use.
+- `command` runs in an empty folder. `{system_file}` and `{prompt_file}` in the command are replaced by file paths. Without `{system_file}`, the skill text is put in front of the prompt. Example for Claude Code: `command = ["claude", "-p"]`. Claude Code loads your own skills and instructions in that mode, so if your voice skill is installed there, the default arm of an evaluation is not a clean default.
+- `--model manual` needs no entry. It writes `<stage>.jobs.jsonl`, each line with `id`, `system` and `prompt`, and waits for `<stage>.responses.jsonl` with one `{"id": ..., "output": ...}` line per job. Run the same command again to continue. Give each stage to a fresh conversation, because the draft stage must not have seen the real messages from the brief stage.
+- Every answer is saved as it arrives. A run that stops halfway continues where it stopped, and nothing is asked twice.
+
+What leaves your machine: for each sampled message, the message itself and the excerpt it replies to (brief step), then the brief, the excerpt and, for skill arms, the whole skill text (draft step). Use `--dry-run` on eval to see the number of calls and the amount of text first.
+
+# Contrast pairs
+
+```bash
+voiceforge contrast --pack packs/<name> --model grok [--per-group 4]
+voiceforge compile --pack packs/<name>
+```
+
+For a few bank messages per register and language, replies first, three model steps run with a fresh context each:
+
+1. **Brief**: the model reads your message and states what it says, with none of its wording.
+2. **Draft**: the model writes the message from the brief alone, with no voice material. This is its default.
+3. **Explain**: the model sees both and says in two sentences what you do differently.
+
+The result is `packs/<name>/registers/<register>.<lang>/contrast.jsonl`. Compile puts the pairs in front of the plain examples: all of them in the Claude reference files, and as many as the character budget allows in single-file targets (`inline_contrast`, default 2 per register). A message shown in a pair is not repeated as a plain example. Pairs come from the bank only, never from the held-out messages.
+
+# Evaluation
+
+```bash
+voiceforge eval --pack packs/<name> --model grok --targets grok-bot,generic --judge claude
+```
+
+For each held-out message the model gets the brief and the excerpt being answered, and writes the message again: once with no voice material (the default arm) and once per target. The real message and every draft are then measured the same way.
+
+| Column | Meaning |
+| --- | --- |
+| Hard fails | share of drafts with at least one hard finding from `voiceforge check` |
+| Soft flags per draft | average number of soft findings |
+| Length against real | median of draft words divided by the words of your real message |
+| Style score | closeness to your nearest real messages, 0 to 1, with topic words masked |
+| Gap closed | how far the arm moved the style score from the default row to the real text row |
+| Taken for the author | with `--judge`: how often a model, shown three of your messages and a pair, picked the draft over your real message. 50% means it cannot tell |
+
+The real text row and the default row are the two anchors. A number for a skill arm means something only between them. When the style score does not separate your real text from default drafts in a register, the gap is printed as "n/a" for that row.
+
+Output, under `packs/<name>/eval/<run>/`:
+
+```text
+results.md        the table, overall and per register, with the most common hard fails
+results.json      the same numbers
+drafts.jsonl      every draft of every arm next to the real message
+blind.md          pairs of real message and draft in random order, for a person who knows you
+blind-key.json    which one of each pair is real
+```
+
+Targets: `generic`, `grok-bot`, `claude` (the skill plus the one reference file it would read), and `installed`.
+
+`installed` sends no skill text and asks the assistant to use the voice skill it already has. It is the way to measure a real Grok Bot, which has no API:
+
+```bash
+voiceforge eval --pack packs/<name> --model manual --targets installed --baseline-from <earlier run> --run grokbot
+```
+
+That writes the draft jobs to a file. Give the file to the Bot that has the skill, ask it to answer every job and return the responses file, put that file where the message says, and run the command again. `--baseline-from` reuses the default drafts of an earlier run so the table still has its lower anchor.
+
+Other options: `--limit` (held-out messages per register and language, default 10), `--run` (folder name, default date and model), `--no-baseline`, `--dry-run`.
 
 # Checking a draft
 
@@ -231,7 +333,11 @@ Hard findings: an AI marker you never use, a length above your usual range, the 
 # Limits
 
 - A skill cannot force a voice. Drafting from samples closes most of the style gap, not all of it. The Correct mode exists for text that has to be fully yours.
-- This version has no evaluation harness. A share of the records is held out in each register (`heldout.jsonl`) for it, and until then the skills are judged by reading the drafts.
+- The evaluation measures drafts written from a brief. A brief hands the model the content, so the numbers describe style, not whether the model would have decided what you decided.
+- The style score is a stdlib measure over function words, punctuation, casing and rhythm. The architecture calls for an authorship-embedding model, which is not built. Trust the score only where the real text row and the default row are clearly apart.
+- A model judge is not a human reader. The blind sheet exists for that.
+- A register holds out a tenth of its records, 20 at most. A register with fewer than 10 records has none and is not evaluated.
+- The calls to the Anthropic, xAI and other APIs are tested against a local stand-in, not against the live services.
 - Structural markers use simple proxies, not a parser.
 - Russian relies on your own baseline only. There is little published evidence on AI markers in Russian.
 - Some providers watermark model output. Style work does not affect that.
@@ -247,18 +353,22 @@ voiceforge/
   profile.py      measurements and the rendered profile
   compile.py      targets
   check.py        draft check
+  llm.py          model providers, job files, resume
+  contrast.py     brief, default draft and explanation steps
+  style.py        style score
+  evaluate.py     evaluation on the held-out records
   cli.py          command line
-tests/            synthetic exports for all four sources and an end-to-end test
+tests/            synthetic exports for all four sources, a stand-in model, end-to-end tests
 ```
 
 # Tests
 
 ```bash
-python -m unittest tests.test_pipeline
+python -m unittest tests.test_pipeline tests.test_models
 ```
 
-The fixtures are synthetic. No real data is in the repository.
+The fixtures are synthetic and the model is a stand-in script. No real data is in the repository and the tests call no service.
 
 # Next
 
-Contrast examples (a model's default draft next to the real text), the evaluation harness, an MCP runtime, learning from edits, more targets, author lenses from books and articles, and the marker base as its own repository.
+A model-written profile of moves (how you ask, agree, decline and close), an authorship-embedding score, an MCP runtime, learning from edits, more targets, author lenses from books and articles, and the marker base as its own repository.
