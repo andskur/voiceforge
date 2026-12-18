@@ -32,6 +32,9 @@ DMS = ["hey, got a minute?", "sounds good, let's do it", "will send it tonight",
        "ok, makes sense", "can you share the doc?", "yes, works for me", "let's sync tomorrow morning", "done, check please", "hm, i would do it differently"]
 TG = ["ок, сделаю", "да, давай завтра", "спасибо!", "не уверен, надо проверить", "скинь ссылку плиз", "готово, глянь", "ну такое, я бы сделал иначе",
       "понял", "давай созвон в 11", "ага, вижу", "щас посмотрю", "норм, беру"]
+XP = ["shipped the new sync worker today, 3x faster on cold start", "hot take: most retries hide a bug you should fix instead",
+      "we cut the cache layer and latency went down. sometimes less is more", "writing the postmortem first changes how you run the incident"]
+XR = ["yes, same here", "we tried that, did not scale past 10 nodes", "good point, will test", "not sure, depends on the queue depth"]
 ASKS = ["make it shorter please", "no, i meant the second option", "ok now add tests for this", "why it fails on empty input?", "rewrite without the last part",
         "good, lets continue with the next step", "can you explain what this function does", "stop, first a plan", "use go instead of python here", "show me only the diff"]
 
@@ -112,6 +115,25 @@ def build(root) -> dict:
     mid += 1; msgs.append({"id": mid, "type": "message", "date": "2025-02-28T10:00:00", "from": NAME, "from_id": "user111", "forwarded_from": "News", "text": "forwarded text must be skipped"})
     tg = {"personal_information": {"user_id": 111, "first_name": "Sam"}, "chats": {"list": [{"name": "Петр", "type": "personal_chat", "id": 42, "messages": msgs}]}}
     (root / "telegram.json").write_text(json.dumps(tg, ensure_ascii=False), encoding="utf-8")
+
+    xs = [{"tweet": {"id_str": str(1000 + n), "created_at": f"Wed Oct {1 + n:02d} 20:19:24 +0000 2025", "full_text": XP[n % len(XP)] + f" v{n} https://t.co/abc{n}"}} for n in range(14)]
+    xs += [{"tweet": {"id_str": str(2000 + n), "created_at": f"Thu Nov {1 + n:02d} 09:10:00 +0000 2025", "in_reply_to_status_id_str": "77", "in_reply_to_screen_name": "other",
+                      "full_text": f"@other @third {XR[n % len(XR)]} ({n})"}} for n in range(12)]
+    xs += [{"tweet": {"id_str": "3000", "created_at": "Thu Nov 20 09:10:00 +0000 2025", "full_text": "RT @someone: a repost that must be skipped"}}]
+    (root / "x" / "data").mkdir(parents=True, exist_ok=True)
+    (root / "x" / "data" / "tweets.js").write_text("window.YTD.tweets.part0 = " + json.dumps(xs), encoding="utf-8")
+
+    gh = [{"node_id": f"PR{n}", "title": f"fix retry loop in sync worker {n}", "body": "retry was unbounded. cap it at 5 and log the last error\n\ntested on staging",
+           "created_at": f"2025-07-{1 + n:02d}T10:00:00Z", "pull_request": {}, "user": {"login": "sam", "type": "User"}, "repository_url": "https://api.github.com/repos/sam/app"} for n in range(8)]
+    gh += [{"node_id": f"RC{n}", "body": f"nit: this can be one query, no need for the loop ({n})", "created_at": f"2025-08-{1 + n:02d}T10:00:00Z", "diff_hunk": "@@",
+            "user": {"login": "sam", "type": "User"}} for n in range(4)]
+    gh += [{"node_id": "BOT", "title": "Bump deps", "body": "automated bump that must be skipped", "created_at": "2025-08-20T10:00:00Z", "user": {"login": "dependabot", "type": "Bot"}}]
+    (root / "github.jsonl").write_text("".join(json.dumps(x) + "\n" for x in gh), encoding="utf-8")
+
+    notes = root / "notes"
+    notes.mkdir(exist_ok=True)
+    (notes / "a.md").write_text("first note typed by hand\n\n---\n\nsecond note, also by hand", encoding="utf-8")
+    (notes / "b.txt").write_text("third note", encoding="utf-8")
 
     (root / "voiceforge.toml").write_text(
         f'owner = "{NAME}"\nown_emails = ["{OWN}"]\nown_names = ["{NAME}"]\n\n[cutoff]\nemail = "2025-12-31"\nshort_words = 40\n\n[pack]\nname = "sam"\nmin_records = 8\ninline_budget = 30000\n', encoding="utf-8")

@@ -15,10 +15,11 @@ DEFAULTS = {
     "owner": "the author", "own_emails": [], "own_names": [],
     "cutoff": {"email": "", "dm": "", "comment": "", "post": "", "chat": "", "short_words": 40},
     "pack": {"name": "voice", "min_records": 8, "bank_size": 60, "inline_examples": 10, "inline_contrast": 2,
-             "contrast_per_group": 4, "inline_budget": 30000, "heldout_share": 0.1},
-    "models": {},
+             "contrast_per_group": 4, "inline_budget": 30000, "card_budget": 1500, "heldout_share": 0.1},
+    "models": {}, "rules": {"always": [], "never": [], "keep": []}, "markers_path": "",
 }
-LONG = {"post": 600}
+LONG = {"post": 600, "dev": 400, "xpost": 300, "xreply": 120}
+ADAPTER_FLAGS = ("pasted", "ai:coauthored")
 
 
 def load_config(path) -> dict:
@@ -30,6 +31,8 @@ def load_config(path) -> dict:
                 cfg[k].update(v)
             else:
                 cfg[k] = v
+    if cfg.get("markers_path"):
+        markers.use(str(Path(path).parent / cfg["markers_path"]))
     return cfg
 
 
@@ -39,7 +42,7 @@ def annotate(records: list[Record], cfg: dict) -> list[Record]:
     for r in records:
         r.words = wc(r.text)
         r.lang = r.lang or detect_lang(r.text)
-        flags = [f for f in r.flags if f == "pasted"]
+        flags = [f for f in r.flags if f in ADAPTER_FLAGS]
         flags += ["ai:" + m for m in markers.hits(r.text, r.lang, "ai", filter_only=True)]
         if r.words > LONG.get(r.register, 250):
             flags.append("long")
@@ -147,7 +150,7 @@ def build_pack(records: list[Record], cfg: dict, out_dir) -> dict:
         "name": p["name"], "owner": cfg["owner"], "created": date.today().isoformat(), "voiceforge": __version__,
         "marker_base": markers.load()["version"], "registers": registers,
         "sources": dict(Counter(r.source for r in records if kept(r))), "set_aside": dict(aside), "cutoff": cfg["cutoff"],
-        "settings": dict(p),
+        "settings": dict(p), "rules": {k: [str(x) for x in cfg.get("rules", {}).get(k, [])] for k in ("always", "never", "keep")},
     }
     out.mkdir(parents=True, exist_ok=True)
     (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")

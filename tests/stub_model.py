@@ -11,7 +11,13 @@ system = open(sys.argv[1], encoding="utf-8").read() if len(sys.argv) > 1 else ""
 prompt = sys.stdin.read()
 russian = "Language: Russian" in prompt
 
-if "Write a brief" in prompt:
+if "common moves" in prompt:
+    print("- Declining: says no in the first line and gives a later date [1, 2, 3]\n- Asking: puts the ask in one plain sentence [2, 4, 5, 6]\n- Unsupported: only one message shows it [1]\n- Invented: cites a message that is not there [1, 2, 999]")
+elif "author's devices" in prompt:
+    first = prompt.split("[1]\n", 1)[1].split()[:12]
+    print("- Opening: starts in the middle of an action and names the place later.\n- Building an argument: stacks short claims, then one long sentence that joins them.\n"
+          "- Moving between points: " + " ".join(first) + "\n- Using examples: one concrete object per paragraph.\n- Sentence habits: long sentences joined by and.\n- Ending: stops on a plain statement.")
+elif "Write a brief" in prompt:
     print("The author answers a question and confirms the next step. Addressed to Anna.")
 elif "Which one was written by the person" in prompt:
     a = prompt.split("\nA:\n", 1)[1].split("\nB:\n", 1)[0]

@@ -17,13 +17,13 @@ from collections import Counter
 from datetime import date
 from pathlib import Path
 
-from . import check as checker, llm
+from . import check as checker, embed, learn, llm, markers
 from .compile import LANG, REGISTER, load_pack, render, skill_name, system_text
 from .contrast import NOUN, _fence, brief_prompt, briefs, draft_prompt, load_briefs
 from .records import hash_id, wc
 from .style import Scorer
 
-TARGETS = ("generic", "grok-bot", "claude", "installed")
+TARGETS = ("generic", "grok-bot", "claude", "chatgpt", "card", "api", "installed")
 LABEL = {"real": "real text", "default": "default, no voice material", "installed": "installed skill"}
 
 
@@ -66,15 +66,19 @@ def _agg(rows: list[dict]) -> dict:
         "soft_mean": round(sum(len(r["soft"]) for r in rows) / n, 2),
         "length_ratio": ratios[n // 2],
         "style": round(sum(r["style"] for r in rows) / n, 3),
+        "same_words": round(100 * sum(r["same"] for r in rows) / n),
+        "classed_real": (lambda c: round(100 * sum(c) / len(c)) if c else None)([r["classed"] for r in rows if r["classed"] is not None]),
+        "embedding": (lambda e: round(sum(e) / len(e), 3) if e else None)([r["embed"] for r in rows if r.get("embed") is not None]),
     }
 
 
-def _gap(rows: dict[str, dict[str, dict]], arm: str) -> int | None:
+def _gap(rows: dict[str, dict[str, dict]], arm: str, key: str = "style") -> int | None:
     """Share of the distance from default to real that the arm covers, on the records all three have."""
     ids = set(rows.get(arm, {})) & set(rows.get("default", {})) & set(rows.get("real", {}))
+    ids = {i for i in ids if all(rows[a][i].get(key) is not None for a in (arm, "default", "real"))}
     if not ids:
         return None
-    mean = lambda a: sum(rows[a][i]["style"] for i in ids) / len(ids)
+    mean = lambda a: sum(rows[a][i][key] for i in ids) / len(ids)
     real, base = mean("real"), mean("default")
     if real - base < 0.02:
         return None
@@ -137,14 +141,41 @@ def run(pack_dir, cfg: dict, model_name: str, targets: list[str], judge_name: st
     llm.write_jsonl(work / "drafts.jsonl", [{"arm": arm, "id": i, "group": by_id[i]["group"], "text": t} for arm in order for i, t in drafts[arm].items()])
 
     scorers = {f"{r['register']}.{r['lang']}": Scorer([e["text"] for e in r["examples"]]) for r in pack["registers"]}
+    emb_name, embedders, notes = (cfg.get("eval") or {}).get("embedding"), {}, []
+    if emb_name:
+        encode = embed.encoder(emb_name)
+        if encode:
+            embedders = {f"{r['register']}.{r['lang']}": embed.Scorer(encode, [e["text"] for e in r["examples"]]) for r in pack["registers"]}
+        else:
+            notes.append("The embedding score was asked for but the sentence-transformers library is not installed, so the column is missing.")
     rows: dict[str, dict[str, dict]] = {}
     for arm in order:
         rows[arm] = {}
         for i, text in drafts[arm].items():
             it = by_id[i]
-            res = checker.check(text, it["reg"]["stats"], it["reg"]["examples"])
-            rows[arm][i] = {"group": it["group"], "words": wc(text), "ratio": round(wc(text) / max(1, it["ex"]["words"]), 2),
-                            "hard": res["hard"], "soft": res["soft"], "style": scorers[it["group"]].score(text)}
+            g, res = it["group"], checker.check(text, it["reg"]["stats"], it["reg"]["examples"])
+            near_real = scorers[g].score(text)
+            others = [t for j, t in drafts.get("default", {}).items() if j != i and by_id[j]["group"] == g]
+            near_default = scorers[g].against(text, others)
+            rows[arm][i] = {"group": g, "words": wc(text), "ratio": round(wc(text) / max(1, it["ex"]["words"]), 2),
+                            "hard": res["hard"], "soft": res["soft"], "style": near_real,
+                            "same": round(1 - learn.edit_share(text, it["ex"]["text"]), 3),
+                            "classed": None if near_default is None else near_real > near_default,
+                            "embed": embedders[g].score(text) if embedders else None}
+
+    def marker_distance(arm: str, group: str | None) -> float | None:
+        """How far the arm's marker rates sit from the author's own, summed over AI markers, per 1,000 words."""
+        total, weight = 0.0, 0
+        for reg in pack["registers"]:
+            g = f"{reg['register']}.{reg['lang']}"
+            texts = [t for i, t in drafts[arm].items() if by_id[i]["group"] == g]
+            if not texts or (group and g != group):
+                continue
+            base, mine = reg["stats"].get("marker_rates", {}), markers.rates(texts, reg["lang"])
+            ai = [m["id"] for m in markers.load()["markers"] if m["kind"] == "ai" and m["id"] in mine]
+            total += len(texts) * sum(abs(mine[k] - base.get(k, 0)) for k in ai)
+            weight += len(texts)
+        return round(total / weight, 1) if weight else None
 
     picks: dict[str, dict[str, bool | None]] = {}
     if judge:
@@ -165,8 +196,11 @@ def run(pack_dir, cfg: dict, model_name: str, targets: list[str], judge_name: st
     def summary(arm: str, group: str | None = None) -> dict:
         sel = {i: r for i, r in rows[arm].items() if group is None or r["group"] == group}
         s = _agg(list(sel.values()))
+        s["marker_distance"] = marker_distance(arm, group)
         if arm not in ("real", "default") and "default" in rows:
-            s["gap_closed"] = _gap({a: {i: r for i, r in rows[a].items() if group is None or r["group"] == group} for a in rows}, arm)
+            scoped = {a: {i: r for i, r in rows[a].items() if group is None or r["group"] == group} for a in rows}
+            s["gap_closed"] = _gap(scoped, arm)
+            s["embedding_gap"] = _gap(scoped, arm, "embed") if embedders else None
         if arm in picks:
             decided = [v for i, v in picks[arm].items() if i in sel and v is not None]
             s["judged"] = len(decided)
@@ -177,13 +211,14 @@ def run(pack_dir, cfg: dict, model_name: str, targets: list[str], judge_name: st
     result = {
         "pack": pack["name"], "pack_created": pack.get("created"), "voiceforge": pack.get("voiceforge"), "run": run_name,
         "model": m.get("model", m["name"]), "judge": (judge.get("model", judge["name"]) if judge else None), "date": date.today().isoformat(),
-        "records": len(items), "arms": {arm: summary(arm) for arm in order},
+        "records": len(items), "embedding": emb_name if embedders else None, "notes": notes, "arms": {arm: summary(arm) for arm in order},
         "groups": {g: {arm: summary(arm, g) for arm in order} for g in groups},
         "failures": {arm: Counter(re.split(r"[:(]", h)[0].strip() if not h.startswith("AI marker") else h.split(": ")[1].split(" (")[0]
                                   for r in rows[arm].values() for h in r["hard"]).most_common(5) for arm in order},
     }
     (work / "results.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     (work / "results.md").write_text(_report(result, order, bool(judge)), encoding="utf-8")
+    (work / "rows.jsonl").write_text("".join(json.dumps({"arm": a, "id": i, **r}, ensure_ascii=False) + "\n" for a in order for i, r in rows[a].items()), encoding="utf-8")
     shown = next((a for a in targets), None)
     if shown:
         _blind(work, shown, items, drafts)
@@ -191,30 +226,55 @@ def run(pack_dir, cfg: dict, model_name: str, targets: list[str], judge_name: st
     return result
 
 
-def _cells(arm: str, s: dict, judged: bool) -> list:
-    name = LABEL.get(arm, arm)
+def _cells(arm: str, s: dict, judged: bool, embedded: bool = False) -> list:
+    name, extra = LABEL.get(arm, arm), int(judged) + int(embedded)
     if not s.get("n"):
-        return [name, 0] + [None] * (6 if judged else 5)
-    gap = "100%" if arm == "real" else "0%" if arm == "default" else ("n/a" if s.get("gap_closed") is None else f"{s['gap_closed']}%")
-    cells = [name, s["n"], f"{s['hard_share']}%", s["soft_mean"], f"{s['length_ratio']}x", s["style"], gap]
+        return [name, 0] + [None] * (9 + extra)
+    pct = lambda v: "n/a" if v is None else f"{v}%"
+    gap = "100%" if arm == "real" else "0%" if arm == "default" else pct(s.get("gap_closed"))
+    cells = [name, s["n"], f"{s['hard_share']}%", s["soft_mean"], f"{s['length_ratio']}x", f"{s['same_words']}%",
+             "n/a" if s.get("marker_distance") is None else s["marker_distance"], s["style"], gap, pct(s.get("classed_real"))]
+    if embedded:
+        egap = "" if arm in ("real", "default") else f" ({pct(s.get('embedding_gap'))})"
+        cells.append("n/a" if s.get("embedding") is None else f"{s['embedding']}{egap}")
     if judged:
         cells.append("" if arm == "real" else "n/a" if s.get("taken_for_author") is None else f"{s['taken_for_author']}% of {s['judged']}")
     return cells
 
 
+def gate(new: dict, old: dict) -> list[str]:
+    """What got worse since an earlier run, as plain sentences. Empty means no regression."""
+    out = []
+    for arm, s in new["arms"].items():
+        o = old.get("arms", {}).get(arm)
+        if arm in ("real", "default") or not o or not s.get("n") or not o.get("n"):
+            continue
+        if s["hard_share"] > o["hard_share"] + 5:
+            out.append(f"{arm}: hard fails went from {o['hard_share']}% to {s['hard_share']}%")
+        for key, label, slack in (("gap_closed", "gap closed", 10), ("classed_real", "classed as real", 10), ("taken_for_author", "taken for the author", 10)):
+            a, b = s.get(key), o.get(key)
+            if a is not None and b is not None and a < b - slack:
+                out.append(f"{arm}: {label} went from {b}% to {a}%")
+        if s.get("marker_distance") is not None and o.get("marker_distance") is not None and s["marker_distance"] > o["marker_distance"] * 1.25 + 2:
+            out.append(f"{arm}: marker distance went from {o['marker_distance']} to {s['marker_distance']}")
+    return out
+
+
 def _report(res: dict, order: list[str], judged: bool) -> str:
-    head = ["Arm", "Drafts", "Hard fails", "Soft flags per draft", "Length against real", "Style score", "Gap closed"] + (["Taken for the author"] if judged else [])
+    embedded = bool(res.get("embedding"))
+    head = ["Arm", "Drafts", "Hard fails", "Soft flags per draft", "Length against real", "Same words as real", "Marker distance", "Style score", "Gap closed",
+            "Classed as real"] + (["Embedding score (gap closed)"] if embedded else []) + (["Taken for the author"] if judged else [])
     out = [
         f"# Evaluation of {res['pack']}, {res['date']}", "",
         f"- Model: {res['model']}" + (f". Judge: {res['judge']}" if res["judge"] else ". No judge."),
         f"- Pack built {res['pack_created']} with voiceforge {res['voiceforge']}. Run: {res['run']}.",
         f"- {res['records']} held-out messages. None of them is in the skill.", "",
-        _table(head, [_cells(arm, res["arms"][arm], judged) for arm in order]), "",
+        _table(head, [_cells(arm, res["arms"][arm], judged, embedded) for arm in order]), "",
         "# By register", "",
     ]
     for g, arms in res["groups"].items():
         reg, lang = g.split(".")
-        out += [f"## {REGISTER.get(reg, reg)}, {LANG.get(lang, lang)}", "", _table(head, [_cells(arm, arms[arm], judged) for arm in order]), ""]
+        out += [f"## {REGISTER.get(reg, reg)}, {LANG.get(lang, lang)}", "", _table(head, [_cells(arm, arms[arm], judged, embedded) for arm in order]), ""]
     out += ["# Most common hard fails", ""]
     for arm in order:
         if res["failures"][arm]:
@@ -224,9 +284,15 @@ def _report(res: dict, order: list[str], judged: bool) -> str:
     notes = [
         "Hard fails: share of drafts with at least one hard problem from `voiceforge check` (an AI marker the author never uses, too long, wrong language, a sentence copied from an example). The real text row shows how often the check is wrong about the author's own writing.",
         "Length against real: median of draft words divided by the words of the real message.",
+        "Same words as real: how much of the draft's wording matches the real message, word for word. The content comes from the same brief, so this is about phrasing. It should rise with a skill, and nobody reaches 100%.",
+        "Marker distance: how far the AI marker rates of the drafts sit from the author's own rates, per 1,000 words. Lower is closer.",
         "Style score: closeness to the nearest real messages in the bank, 0 to 1, with topic words masked. Read it only against the real text and default rows.",
         "Gap closed: how far the arm moved the style score from the default row to the real text row. \"n/a\" means the score did not separate real text from default drafts here, so it says nothing for this row.",
+        "Classed as real: share of drafts that sit closer to the author's real messages than to the default drafts of other messages in the same register. The real text row should be near 100% and the default row near 0%.",
     ]
+    if embedded:
+        notes.append(f"Embedding score: the same closeness measure computed with the style embedding model {res['embedding']}, with the share of the default-to-real gap in brackets.")
+    notes += res.get("notes", [])
     if judged:
         notes.append("Taken for the author: how often the judge model, shown three real messages and a pair, picked the draft over the real message. 50% means it could not tell. The default row shows whether the judge can tell at all; if that row is near 50%, ignore the column.")
     small = [g for g, arms in res["groups"].items() if arms["real"]["n"] < 8]

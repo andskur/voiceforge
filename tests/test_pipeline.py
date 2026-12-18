@@ -104,7 +104,7 @@ class PipelineTest(unittest.TestCase):
             self.assertIn("voice-sam/SKILL.md", z.namelist())
         grok = (self.out / "grok-bot/SKILL.md").read_text(encoding="utf-8")
         self.assertTrue(grok.startswith("---\nname: voice-sam"))
-        self.assertLessEqual(len(grok), 31500)
+        self.assertLessEqual(len(grok), 30000)
         self.assertIn("## Email, English", grok)
         self.assertIn("## Direct messages (LinkedIn, Telegram, Slack and similar), Russian", grok)
         generic = (self.out / "generic/system-prompt.md").read_text(encoding="utf-8")

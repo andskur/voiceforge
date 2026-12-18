@@ -11,6 +11,7 @@ import io
 import json
 import mailbox
 import re
+import subprocess
 import zipfile
 from datetime import datetime, timezone
 from email.header import decode_header, make_header
@@ -242,3 +243,112 @@ def telegram(path, own_names: list[str]) -> Iterator[Record]:
             reply = ref[1] if ref and ref[0].get("from_id") != m.get("from_id") else last_other
             yield Record(id=hash_id("tg", chat_id, m.get("id")), source="telegram", register="dm", ts=str(m.get("date", ""))[:19],
                          text=text, reply_to=_excerpt(reply), to=hash_id(chat_id), to_kind=kind)
+
+
+# ---------------------------------------------------------------- X archive
+
+def _x_file(path) -> str:
+    p = Path(path)
+    if p.is_dir():
+        hit = next((f for f in list(p.rglob("tweets.js")) + list(p.rglob("tweet.js"))), None)
+        return hit.read_text(encoding="utf-8", errors="replace") if hit else ""
+    if p.suffix.lower() == ".zip":
+        with zipfile.ZipFile(p) as z:
+            name = next((n for n in z.namelist() if Path(n).name in ("tweets.js", "tweet.js")), None)
+            return z.read(name).decode("utf-8", "replace") if name else ""
+    return p.read_text(encoding="utf-8", errors="replace")
+
+
+def x_archive(path) -> Iterator[Record]:
+    """Own posts and replies from an X archive (`data/tweets.js`). Reposts are skipped."""
+    raw = _x_file(path)
+    start = raw.find("[")
+    if start < 0:
+        return
+    for entry in json.loads(raw[start:]):
+        t = entry.get("tweet", entry)
+        full = html.unescape(t.get("full_text") or t.get("text") or "")
+        if not full or full.startswith("RT @") or t.get("retweeted") is True:
+            continue
+        reply = bool(t.get("in_reply_to_status_id_str") or t.get("in_reply_to_status_id") or t.get("in_reply_to_user_id_str"))
+        text = re.sub(r"\s*https://t\.co/\w+", "", full)
+        if reply:
+            text = re.sub(r"^(@\w+\s+)+", "", text)
+        text = text.strip()
+        if not text:
+            continue
+        try:
+            ts = datetime.strptime(t.get("created_at", ""), "%a %b %d %H:%M:%S %z %Y").strftime("%Y-%m-%dT%H:%M:%S")
+        except ValueError:
+            ts = str(t.get("created_at", ""))[:19]
+        yield Record(id=hash_id("x", t.get("id_str") or t.get("id") or text[:80]), source="x", register="xreply" if reply else "xpost", ts=ts,
+                     text=text, to=hash_id(t.get("in_reply_to_screen_name", "")) if reply else "", to_kind="reply" if reply else "public")
+
+
+# ---------------------------------------------------------------- GitHub history
+
+_TRAILER = re.compile(r"^(co-authored-by|signed-off-by|claude-session|reviewed-by|change-id)\s*:.*$|^.*generated with \[?claude code.*$", re.I | re.M)
+_AI_AUTHOR = re.compile(r"co-authored-by:.*(claude|copilot|cursor|codex|gemini|devin|aider|noreply@anthropic\.com|\[bot\])|generated with \[?claude code", re.I)
+_AUTO = re.compile(r"^(merge\b|revert\b|bump\b|initial commit$|wip$|update \S+$|release v?\d)", re.I)
+
+
+def _git_commits(repo: Path, own_emails: list[str], own_names: list[str]) -> Iterator[Record]:
+    fmt = "%H%x1f%aI%x1f%ae%x1f%an%x1f%B%x1e"
+    res = subprocess.run(["git", "-C", str(repo), "log", "--no-merges", f"--format={fmt}"], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if res.returncode != 0:
+        raise SystemExit(f"git log failed in {repo}: {res.stderr.strip()[:200]}")
+    emails, names = {e.lower() for e in own_emails}, {n.lower() for n in own_names}
+    for chunk in res.stdout.split("\x1e"):
+        parts = chunk.strip("\n").split("\x1f")
+        if len(parts) < 5 or (parts[2].lower() not in emails and parts[3].lower() not in names):
+            continue
+        sha, ts, body = parts[0], parts[1][:19], parts[4]
+        text = re.sub(r"\n{3,}", "\n\n", _TRAILER.sub("", body)).strip()
+        if not text or _AUTO.match(text):
+            continue
+        yield Record(id=hash_id("git", sha), source="github", register="dev", ts=ts, text=text[:4000], to=hash_id(repo.resolve().name),
+                     to_kind="commit", subject=text.split("\n")[0][:120], flags=["ai:coauthored"] if _AI_AUTHOR.search(body) else [])
+
+
+def _gh_items(path: Path) -> Iterator[Record]:
+    raw = path.read_text(encoding="utf-8")
+    data = json.loads(raw) if raw.lstrip().startswith("[") else [json.loads(x) for x in raw.splitlines() if x.strip()]
+    for it in data:
+        if not isinstance(it, dict) or (it.get("user") or {}).get("type") == "Bot":
+            continue
+        body, title = (it.get("body") or "").replace("\r\n", "\n").strip(), (it.get("title") or "").strip()
+        body = re.sub(r"<!--.*?-->", "", body, flags=re.S).strip()
+        kind = "review" if "diff_hunk" in it or "pull_request_review_id" in it else "pr" if "pull_request" in it else "issue" if title else "comment"
+        text = (title + "\n\n" + body).strip() if title else body
+        if not text:
+            continue
+        flags = (["pasted"] if _pasted(body) else []) + (["ai:coauthored"] if _AI_AUTHOR.search(body) else [])
+        yield Record(id=hash_id("gh", it.get("node_id") or it.get("html_url") or it.get("id") or text[:80]), source="github", register="dev",
+                     ts=str(it.get("created_at", ""))[:19], text=text[:4000], to=hash_id(str(it.get("repository_url") or it.get("html_url", ""))[:60]),
+                     to_kind=kind, subject=title[:120], flags=flags)
+
+
+def github(path, own_emails: list[str], own_names: list[str]) -> Iterator[Record]:
+    """Commit messages from a local clone, or pull requests, issues and comments from a JSON file saved with `gh api`."""
+    p = Path(path)
+    if p.is_dir():
+        yield from _git_commits(p, own_emails, own_names)
+    else:
+        yield from _gh_items(p)
+
+
+# ---------------------------------------------------------------- plain text files
+
+def text_files(spec: str) -> Iterator[Record]:
+    """`register=path`. A file or a folder of .txt and .md files. A line of three dashes splits one file into several texts."""
+    register, _, path = spec.partition("=")
+    if not path:
+        raise SystemExit("--text takes register=path, for example post=exports/posts")
+    p = Path(path)
+    files = sorted(f for f in p.rglob("*") if f.suffix.lower() in (".txt", ".md")) if p.is_dir() else [p]
+    for f in files:
+        ts = datetime.fromtimestamp(f.stat().st_mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+        for n, part in enumerate(re.split(r"(?m)^\s*---+\s*$", f.read_text(encoding="utf-8", errors="replace"))):
+            text = part.strip()
+            if text:
+                yield Record(id=hash_id("text", f.name, n, text[:80]), source="text", register=register.strip(), ts=ts, text=text[:8000], to_kind="file")

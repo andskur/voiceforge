@@ -23,7 +23,21 @@ inline_examples = 10   # examples per register in single-file targets
 inline_contrast = 2    # default-against-real pairs per register in single-file targets
 contrast_per_group = 4 # pairs built per register and language by `voiceforge contrast`
 inline_budget = 30000  # character budget for single-file targets
+card_budget = 1500     # character budget for the compact card
 heldout_share = 0.1
+
+# Rules you set yourself. They go into every target and win over what was measured.
+[rules]
+always = []            # for example "write dates as 3 March, never 03/03"
+never = []             # for example "the word synergy"
+keep = []              # typed habits the Correct mode must not fix, for example "plz"
+
+# A different copy of the marker base, relative to this file. Empty means the one shipped with voiceforge.
+# markers_path = "../ai-human-markers/markers.json"
+
+# Optional authorship-embedding score in eval. Needs: pip install sentence-transformers
+# [eval]
+# embedding = "AnnaWegmann/Style-Embedding"
 
 # Models for the two steps that need one: contrast and eval.
 # The key is read from the environment variable named in key_env. Never put a key in this file.

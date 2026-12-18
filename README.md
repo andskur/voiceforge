@@ -2,21 +2,23 @@
 
 Turns a person's own writing into a voice pack, and compiles that pack into skills so AI assistants draft the way that person writes.
 
-Status: 0.2.0. It reads four kinds of export, measures the writing, and produces a skill for Claude, a single-file skill for Grok Bot and a plain system prompt. It can also build default-against-real pairs with a model and measure the result on messages the skill has never seen. The design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Status: 0.3.0. Every part of the design in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) now has a first implementation, tested on synthetic data. Nothing has been run on real exports or against live model services yet. [What is built and what is not](#what-is-built-and-what-is-not) has the list.
 
-Ingest, review, pack, compile and check run on your machine and call nothing. The two optional steps, contrast and eval, send messages to the model you name. The corpus, the review list, the packs and the compiled skills are git-ignored and never belong in this repository.
+Ingest, review, pack, learn, compile, install, check and the MCP server run on your machine and call nothing. Four steps send text to the model you name: contrast, moves, eval, and a lens built with `--model`. The corpus, the review list, the packs, the lenses and the compiled skills are git-ignored and never belong in this repository.
 
 # What it does
 
 1. **Ingest** reads your exports and keeps only text you typed. Quoted history, signatures, forwarded text and other people's messages are stripped. What you were replying to is kept as a short excerpt.
 2. **Review** flags text that looks AI-drafted or does not represent you, and writes a list you can correct.
 3. **Pack** measures the kept text per register and language: length, greetings, sign-offs, sentence shape, punctuation, repeated phrases, and your own rate for each AI marker.
-4. **Contrast** (optional, needs a model) has a model write some of your real messages again from a brief, and stores its default draft next to what you wrote, with the difference in two sentences.
-5. **Compile** writes the skills, with your real messages and the contrast pairs inside.
-6. **Eval** (optional, needs a model) has a model write the held-out messages again, with and without the skill, and measures both against what you really wrote.
-7. **Check** compares any draft with your measured baseline and reports what deviates. It never rewrites.
+4. **Contrast** and **moves** (optional, need a model) add default-against-real pairs and a short profile of how you ask, agree, decline and close.
+5. **Learn** turns drafts you edited into corrections and counted rules.
+6. **Compile** writes the skills and the other targets. **Install** puts them where an agent reads them.
+7. **Eval** (optional, needs a model) rewrites held-out messages with and without the skill and measures both against what you really wrote.
+8. **Check** compares any draft with your measured baseline. The **MCP server** gives an assistant the same things at the moment it drafts.
+9. **Lens** builds a style lens from an author's books or articles, to reshape your own text.
 
-Registers: email, direct messages, comments, posts, chat. One profile per register and language.
+Registers: email, direct messages, comments, posts, chat, X posts, X replies and dev (commit messages, pull request descriptions, review comments, issues). One profile per register and language.
 
 # Quick start
 
@@ -31,7 +33,10 @@ voiceforge ingest \
   --chats exports/claude/conversations.json \
   --chats exports/chatgpt/conversations.json \
   --linkedin exports/linkedin.zip \
-  --telegram exports/telegram/result.json
+  --telegram exports/telegram/result.json \
+  --x exports/x-archive.zip \
+  --github ~/code/some-repo --github exports/github/prs.jsonl \
+  --text post=exports/posts
 
 voiceforge review                              # writes review.tsv and prints a summary
 # edit review.tsv: put y or n in the first column to override a row
@@ -48,6 +53,15 @@ voiceforge contrast --pack packs/<name> --model grok     # default-against-real 
 voiceforge compile  --pack packs/<name>                  # again, so the pairs are in the skills
 voiceforge eval     --pack packs/<name> --model grok --targets grok-bot --dry-run   # what it would send
 voiceforge eval     --pack packs/<name> --model grok --targets grok-bot --judge claude
+voiceforge moves    --pack packs/<name> --model grok     # how you ask, agree, decline and close
+```
+
+Day to day, once a skill is in use:
+
+```bash
+voiceforge install --pack packs/<name> --host claude-code --host grok-build   # the skill folder, where each agent looks for it
+voiceforge learn   --pack packs/<name>                   # read the feedback inbox: corrections and rules
+voiceforge compile --pack packs/<name>                   # the next version of every target
 ```
 
 Ingest can be run again with more sources at any time. Records are merged by id and your review decisions are kept.
@@ -183,6 +197,61 @@ Notes:
 - Forwarded messages and messages sent through bots are skipped, since you did not type them.
 - The several-chats export includes every personal chat. Look through the review list before packing and set aside any chat that does not sound like you.
 
+## X
+
+1. On x.com, click **More**, then **Settings and privacy**, then **Your account**.
+2. Click **Download an archive of your data**, confirm your password and the code X sends you.
+3. Click **Request archive**. X emails you and shows a notification when it is ready. That takes from a few hours to a few days.
+4. Download the zip and move it to `exports/`. There is no need to unzip it.
+
+```bash
+voiceforge ingest --x exports/x-archive.zip
+```
+
+Notes:
+
+- Voiceforge reads `data/tweets.js` only. Posts go to the `xpost` register and replies to `xreply`. Reposts are skipped, and so are the leading @names of a reply and the shortened links.
+- Long posts written in the long-post editor are stored in another file of the archive and are not read yet.
+
+## GitHub
+
+Two kinds of input, both passed with `--github`.
+
+Commit messages come from a local clone. Only commits by an address in `own_emails` or a name in `own_names` are read:
+
+```bash
+voiceforge ingest --github ~/code/repo-one --github ~/code/repo-two
+```
+
+Pull requests, issues and review comments come from JSON saved with the GitHub command line tool:
+
+```bash
+mkdir -p exports/github
+gh api --paginate "search/issues?q=author:@me+type:pr"    --jq '.items[]' > exports/github/prs.jsonl
+gh api --paginate "search/issues?q=author:@me+type:issue" --jq '.items[]' > exports/github/issues.jsonl
+# review comments, one repository at a time:
+gh api --paginate "repos/OWNER/REPO/pulls/comments" --jq '.[] | select(.user.login=="YOUR_LOGIN")' > exports/github/reviews-REPO.jsonl
+
+voiceforge ingest --github exports/github/prs.jsonl --github exports/github/issues.jsonl --github exports/github/reviews-REPO.jsonl
+```
+
+Notes:
+
+- Everything lands in the `dev` register.
+- A commit with an AI co-author line (Claude, Copilot, Cursor, Codex and similar) is flagged `ai:coauthored` and set aside. Merge commits, version bumps and reverts are skipped.
+- Bodies that are mostly code or a filled-in template are flagged `pasted`.
+- The JSON files are read as they are. Filter them to your own items before saving, as the commands above do.
+
+## Text files
+
+Anything else you typed by hand, as `.txt` or `.md`:
+
+```bash
+voiceforge ingest --text post=exports/posts --text email=exports/old-mail.txt
+```
+
+The part before `=` is the register. A folder is read file by file. A line of three dashes splits one file into several texts.
+
 ## After the exports
 
 Run ingest once with everything, or once per source as each export arrives:
@@ -216,16 +285,106 @@ The cut-off exists because recent text is the most likely to be AI-drafted, and 
 
 ```text
 out/
-  claude/voice-<name>/          skill folder: SKILL.md plus one reference file per register
+  claude/voice-<name>/          skill folder: SKILL.md, one reference file per register, helper scripts
   claude/voice-<name>.skill     the same folder zipped, for upload
-  grok-bot/SKILL.md             one file with profiles, contrast pairs and examples inline
+  grok-bot/SKILL.md             one file with profiles, pairs and examples inline, filled to the character budget
   grok-bot/INSTALL.md           how to save it as a private skill on a Bot
   generic/system-prompt.md      the same text without a header, for any other assistant
+  chatgpt/                      custom instructions, project instructions, a knowledge file, INSTALL.md
+  card/card.md                  a compact card for instruction fields with a character limit (1,500 by default)
+  instructions/                 the same short block as AGENTS.md, CLAUDE.md, GEMINI.md, a Cursor rule and Copilot instructions
+  api/system.md, messages.json  a system prompt plus few-shot message arrays per register
 ```
 
-Every skill has three modes. Draft writes from your examples and numbers. Correct fixes spelling and grammar in text you wrote and changes nothing else. Check reports how a text deviates from your baseline.
+Every skill has four modes. Draft writes from your examples and numbers. Correct fixes spelling and grammar in text you wrote and changes nothing else. Check reports how a text deviates from your baseline. Learn records a draft together with the text you kept.
 
 The skills contain your real messages. Treat the `out/` folder as private.
+
+## The skill folder
+
+The folder follows the Agent Skills format, so the same folder works in every agent that reads it. It carries its own copy of the checker and the example search in `scripts/`, with no install needed:
+
+```bash
+python scripts/voice.py examples --register email --lang en --situation "the message being answered"
+python scripts/voice.py check    --register email --lang en draft.txt
+python scripts/voice.py log      --register email --lang en --draft-file draft.txt --final-file sent.txt
+```
+
+An agent that can run scripts gets the real messages closest to the one it is answering. An agent that cannot reads the reference file, which holds the full bank.
+
+## Install
+
+```bash
+voiceforge install --pack packs/<name> --host claude-code                 # ~/.claude/skills/
+voiceforge install --pack packs/<name> --host grok-build --host cursor    # ~/.grok/skills/, ~/.cursor/skills/
+voiceforge install --pack packs/<name> --host agents                      # ~/.agents/skills/, read by several agents
+voiceforge install --pack packs/<name> --host copilot --project ~/code/repo   # the project folder instead of the user folder
+voiceforge install --pack packs/<name> --instructions ~/code/repo/AGENTS.md   # the short block, added or updated in place
+```
+
+Hosts: `claude-code`, `agents`, `codex`, `cursor`, `copilot`, `gemini`, `grok-build`. The instruction block covers commit messages, pull request text and review comments from your `dev` register, and points to the skill for everything else. Run install again after each compile.
+
+A Grok Bot and ChatGPT cannot be installed into from the command line. Their folders have an INSTALL.md.
+
+## Portable build
+
+```bash
+voiceforge compile --pack packs/<name> --portable      # writes out-portable/
+```
+
+Every example is scrubbed: email addresses, links, phone and long numbers, the name in a greeting, capitalised names inside sentences, and all text written by other people. Your own name stays. The scrubbing works by rule and can miss things, so read a portable build before it leaves your machine.
+
+## House rules
+
+Rules you set yourself go into every target and win over what was measured:
+
+```toml
+[rules]
+always = ["write dates as 3 March, never 03/03"]
+never  = ["the word synergy"]
+keep   = ["plz", "=)"]          # typed habits the Correct mode must not fix
+```
+
+# Learning from edits
+
+A pair is a draft the skill produced and the text you kept. Pairs are written to a feedback inbox, one JSON line each, at `~/.voiceforge/inbox/<pack name>.jsonl` (change the folder with the `VOICEFORGE_INBOX` environment variable). Three ways in:
+
+- the MCP tool `voice_log`
+- `python scripts/voice.py log` inside the skill folder
+- by hand: an assistant with no tools, such as a Grok Bot, prints the JSON line in Learn mode and you paste it into the file
+
+```bash
+voiceforge learn --pack packs/<name> [--inbox file] [--model grok]
+voiceforge compile --pack packs/<name>
+```
+
+Learn does three things per register and language:
+
+1. Keeps the most recent 20 changed pairs as corrections. Compile shows them as "earlier draft" against "what the author changed it to", ahead of the default-against-real pairs.
+2. Counts what you change: shortening, a different greeting or sign-off, a removed marker, removed exclamation marks or lists. A change seen in two pairs or more becomes a rule with its count.
+3. Lists phrases you cut more than once and phrases you add more than once.
+
+With `--model`, a model writes the two-sentence explanation of each correction. Without it, the measured changes are the explanation. Text you edited never enters the example bank, because part of it was written by a model.
+
+# MCP server
+
+For assistants that can call tools. It runs on your machine over standard input and output and opens no network port.
+
+```bash
+voiceforge mcp --pack /absolute/path/to/packs/<name>
+```
+
+| Tool | Does |
+| --- | --- |
+| `voice_context` | returns the measured profile, house rules, learned rules, corrections, pairs and the real messages closest to the situation |
+| `voice_check` | checks a draft against your baseline and returns hard and soft findings |
+| `voice_log` | records a draft and the text you kept in the feedback inbox |
+
+Claude Code: `claude mcp add voice -- voiceforge mcp --pack /absolute/path/to/packs/<name>`. Other hosts take the same command in their MCP settings.
+
+The server speaks the initialize-based MCP protocol, versions 2024-11-05 to 2025-11-25. A client on the 2026-07-28 revision first probes with `server/discover`, gets "method not found", and falls back to `initialize`, as that revision's compatibility rule describes. It has been tested against scripted messages, not against a real client.
+
+A Grok Bot cannot reach a server on your machine, so its skill carries a fixed set of examples instead.
 
 # Models
 
@@ -262,6 +421,14 @@ family = "claude"
 
 What leaves your machine: for each sampled message, the message itself and the excerpt it replies to (brief step), then the brief, the excerpt and, for skill arms, the whole skill text (draft step). Use `--dry-run` on eval to see the number of calls and the amount of text first.
 
+# Moves
+
+```bash
+voiceforge moves --pack packs/<name> --model grok
+```
+
+A model reads up to 30 numbered bank messages per register and language and writes one line per move: how you ask for something, agree, decline, follow up, close. Each line must cite at least three messages. Lines that cite fewer, or cite a message that does not exist, are dropped. The result is `moves.md` next to the profile, and compile puts it into every target.
+
 # Contrast pairs
 
 ```bash
@@ -290,8 +457,12 @@ For each held-out message the model gets the brief and the excerpt being answere
 | Hard fails | share of drafts with at least one hard finding from `voiceforge check` |
 | Soft flags per draft | average number of soft findings |
 | Length against real | median of draft words divided by the words of your real message |
+| Same words as real | how much of the draft's wording matches your real message, word for word |
+| Marker distance | how far the AI marker rates of the drafts sit from your own, per 1,000 words |
 | Style score | closeness to your nearest real messages, 0 to 1, with topic words masked |
 | Gap closed | how far the arm moved the style score from the default row to the real text row |
+| Classed as real | share of drafts that sit closer to your real messages than to default drafts of the same register |
+| Embedding score | optional, see below |
 | Taken for the author | with `--judge`: how often a model, shown three of your messages and a pair, picked the draft over your real message. 50% means it cannot tell |
 
 The real text row and the default row are the two anchors. A number for a skill arm means something only between them. When the style score does not separate your real text from default drafts in a register, the gap is printed as "n/a" for that row.
@@ -306,7 +477,7 @@ blind.md          pairs of real message and draft in random order, for a person 
 blind-key.json    which one of each pair is real
 ```
 
-Targets: `generic`, `grok-bot`, `claude` (the skill plus the one reference file it would read), and `installed`.
+Targets: `generic`, `grok-bot`, `claude` (the skill plus the one reference file it would read), `chatgpt` (project instructions plus the knowledge file), `card`, `api` (system prompt plus the few-shot turns), and `installed`.
 
 `installed` sends no skill text and asks the assistant to use the voice skill it already has. It is the way to measure a real Grok Bot, which has no API:
 
@@ -318,6 +489,29 @@ That writes the draft jobs to a file. Give the file to the Bot that has the skil
 
 Other options: `--limit` (held-out messages per register and language, default 10), `--run` (folder name, default date and model), `--no-baseline`, `--dry-run`.
 
+## Regression gate
+
+```bash
+voiceforge eval --pack packs/<name> --model grok --targets grok-bot --run v2 --gate v1
+```
+
+Compares the run with an earlier one and exits with code 4 when a target got worse: hard fails up by more than 5 points, or gap closed, classed as real or taken for the author down by more than 10 points, or marker distance clearly up.
+
+## Embedding score
+
+The architecture asks for an authorship-embedding similarity. It is optional, because it needs a library and a model download:
+
+```bash
+pip install sentence-transformers
+```
+
+```toml
+[eval]
+embedding = "AnnaWegmann/Style-Embedding"
+```
+
+The column then shows the same closeness measure computed with that model. Without the library, the evaluation says so in its notes and carries on. This path has been tested with a stand-in encoder only, never with the real library.
+
 # Checking a draft
 
 ```bash
@@ -326,18 +520,69 @@ voiceforge check --pack packs/<name> --register email --lang en draft.txt
 
 Hard findings: an AI marker you never use, a length above your usual range, the wrong language, a sentence copied from an example. Soft findings: a greeting or sign-off you do not use, sentence structure far from yours.
 
+# Author lenses
+
+A lens reshapes text you wrote in the manner of an author: rhythm, structure and devices. It is not a persona. The compiled skill keeps your facts, refuses to quote the author and refuses to sign as the author.
+
+```bash
+voiceforge lens build --name didion --author "Joan Didion" --genre essay --source books/one.epub --source books/two.txt [--model claude]
+voiceforge lens compile --lens lenses/didion          # writes out/lens/
+voiceforge lens check --lens lenses/didion draft.txt  # exit code 1 if the draft repeats the source
+```
+
+Sources: `.txt`, `.md`, `.html`, `.epub`, and `.pdf` when the `pdftotext` program is installed.
+
+What a lens pack holds:
+
+- `stats.json`: sentence and paragraph lengths, the mix of short and long sentences, punctuation per 1,000 words, first and second person, common sentence openers
+- `devices.md`: with `--model`, six lines on how the author opens, builds an argument, moves between points, uses examples, shapes sentences and ends
+- `fragments.json`: short recurring turns of phrase, six words at most each (`--fragment-words 0` keeps none)
+- `index.bin`: hashes of every eight-word run of the source, used only to catch output that repeats it
+
+What it never holds: passages. The source text is not copied into the lens. With `--model`, twelve passages of up to 250 words are sent to the model for the device description, and the job file is deleted afterwards. A device line that repeats the source is dropped.
+
+A lens is marked private unless you pass `--public-domain`. Whether a work is in the public domain is your call to make, and so is what you do with text reshaped through a lens. The overlap check catches word-for-word repetition of eight words or more. It does not catch close paraphrase.
+
 # The marker base
 
 `voiceforge/data/markers.json` holds AI markers and human markers. Each entry has its level, language, evidence type, source and the date it was last verified. A marker is never an absolute ban: your own rate is measured, and a draft is compared with that. Vocabulary markers decay within a model generation and are labelled as weak evidence.
+
+```bash
+voiceforge markers                     # list and validate the base in use
+voiceforge markers --file other.json   # validate another file
+```
+
+The base is one self-contained JSON file with its own version, documented in [docs/MARKERS.md](docs/MARKERS.md). To use a different copy, for example a checkout of a separate marker repository, set `markers_path` in `voiceforge.toml` or the `VOICEFORGE_MARKERS` environment variable.
+
+# What is built and what is not
+
+Built and tested on synthetic data:
+
+- sources: Gmail, Claude and ChatGPT chats, LinkedIn, Telegram, X, GitHub history, text files
+- pack: measured profile, example bank, held-out set, house rules, contrast pairs, moves, corrections and rules learned from edits
+- targets: Claude skill folder with scripts, Grok Bot skill, system prompt, ChatGPT files, compact card, instruction files, API messages, portable build, install
+- runtime: MCP server with three tools, feedback inbox, learner
+- evaluation: seven measures, model judge, blind sheet, regression gate
+- author lenses with the overlap check
+- marker base with validation
+
+Not done, on purpose:
+
+- **Nothing has run on real data or live services.** Every test uses generated exports and a stand-in model. The first real run will find format differences.
+- **The marker base is not its own repository yet.** It is separable (one file, own version, own documentation, external path supported). Publishing it is a decision about a public repository and a licence, which is yours.
+- **No licence file.** The engine is written to be opened later, and the licence is your choice.
+- **The reply desk is not switched to the pack.** That app is paused at the spec stage. The MCP server is the interface it would use.
+- **Per-recipient greeting and sign-off** are not built. Recipients are stored as hashes, so the pack cannot name them.
 
 # Limits
 
 - A skill cannot force a voice. Drafting from samples closes most of the style gap, not all of it. The Correct mode exists for text that has to be fully yours.
 - The evaluation measures drafts written from a brief. A brief hands the model the content, so the numbers describe style, not whether the model would have decided what you decided.
-- The style score is a stdlib measure over function words, punctuation, casing and rhythm. The architecture calls for an authorship-embedding model, which is not built. Trust the score only where the real text row and the default row are clearly apart.
+- The style score and the classifier are stdlib measures over function words, punctuation, casing and rhythm. Trust them only where the real text row and the default row are clearly apart.
 - A model judge is not a human reader. The blind sheet exists for that.
 - A register holds out a tenth of its records, 20 at most. A register with fewer than 10 records has none and is not evaluated.
-- The calls to the Anthropic, xAI and other APIs are tested against a local stand-in, not against the live services.
+- Rules learned from edits are counts of visible changes. They do not understand why you changed something.
+- The scrubbing in the portable build and the name detection in it are heuristics.
 - Structural markers use simple proxies, not a parser.
 - Russian relies on your own baseline only. There is little published evidence on AI markers in Russian.
 - Some providers watermark model output. Style work does not affect that.
@@ -346,29 +591,36 @@ Hard findings: an AI marker you never use, a length above your usual range, the 
 
 ```text
 voiceforge/
-  adapters.py     Gmail mbox, Claude and ChatGPT exports, LinkedIn export, Telegram export
+  adapters.py     Gmail, Claude and ChatGPT, LinkedIn, Telegram, X, GitHub, text files
   clean.py        mail cleaning
-  markers.py      marker base loader and scoring
+  markers.py      marker base loader, scoring and validation
   pipeline.py     flags, review list, pack building
   profile.py      measurements and the rendered profile
-  compile.py      targets
-  check.py        draft check
   llm.py          model providers, job files, resume
   contrast.py     brief, default draft and explanation steps
+  moves.py        model-written profile of moves
+  learn.py        feedback inbox, corrections, rules from edits
+  retrieve.py     closest real messages for a situation
+  compile.py      every target, the portable build, install
+  check.py        draft check
   style.py        style score
-  evaluate.py     evaluation on the held-out records
+  embed.py        optional embedding score
+  evaluate.py     evaluation on the held-out records, regression gate
+  mcp.py          MCP server
+  lens.py         author lenses and the overlap check
   cli.py          command line
-tests/            synthetic exports for all four sources, a stand-in model, end-to-end tests
+docs/             architecture and the marker base format
+tests/            synthetic exports for every source, a stand-in model, end-to-end tests
 ```
 
 # Tests
 
 ```bash
-python -m unittest tests.test_pipeline tests.test_models
+python -m unittest tests.test_pipeline tests.test_models tests.test_roadmap
 ```
 
 The fixtures are synthetic and the model is a stand-in script. No real data is in the repository and the tests call no service.
 
 # Next
 
-A model-written profile of moves (how you ask, agree, decline and close), an authorship-embedding score, an MCP runtime, learning from edits, more targets, author lenses from books and articles, and the marker base as its own repository.
+A first run on real exports and the fixes it brings, the long-post file of the X archive, per-recipient forms, the reply desk on top of the MCP server, and opening the marker base.

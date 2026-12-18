@@ -72,3 +72,12 @@ class Scorer:
         v = vector(text, self.keep)
         sims = sorted((cosine(v, b) for b in self.bank), reverse=True)[: self.nearest]
         return round(sum(sims) / len(sims), 4)
+
+    def against(self, text: str, others: list[str]) -> float | None:
+        """The same score, measured against another set of texts with this scorer's vocabulary."""
+        vs = [vector(o, self.keep) for o in others if o.strip()]
+        if not vs or not (text or "").strip():
+            return None
+        v = vector(text, self.keep)
+        sims = sorted((cosine(v, b) for b in vs), reverse=True)[: self.nearest]
+        return round(sum(sims) / len(sims), 4)

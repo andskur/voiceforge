@@ -1,6 +1,6 @@
 [project]
 name = "voiceforge"
-version = "0.2.0"
+version = "0.3.0"
 description = "Turns a person's own writing into voice skills for AI assistants"
 requires-python = ">=3.11"
 dependencies = []
