@@ -8,7 +8,6 @@ import zipfile
 from pathlib import Path
 
 from . import markers
-from .records import read_jsonl  # noqa: F401  (kept for symmetry with pack io)
 
 REGISTER = {
     "email": "Email", "dm": "Direct messages (LinkedIn, Telegram, Slack and similar)", "comment": "Comments on posts",
@@ -24,8 +23,15 @@ def load_pack(pack_dir) -> dict:
         d = root / "registers" / f"{reg['register']}.{reg['lang']}"
         reg["stats"] = json.loads((d / "stats.json").read_text(encoding="utf-8"))
         reg["profile"] = (d / "profile.md").read_text(encoding="utf-8").strip()
-        reg["examples"] = [json.loads(x) for x in (d / "examples.jsonl").read_text(encoding="utf-8").splitlines() if x.strip()]
+        reg["examples"] = _rows(d / "examples.jsonl")
+        reg["heldout"] = _rows(d / "heldout.jsonl")
+        ids = {e["id"] for e in reg["examples"]}
+        reg["contrast"] = [t for t in _rows(d / "contrast.jsonl") if t["id"] in ids]   # a re-pack can move a record out of the bank
     return pack
+
+
+def _rows(path: Path) -> list[dict]:
+    return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()] if path.exists() else []
 
 
 def _slug(name: str) -> str:
@@ -52,15 +58,42 @@ def _marker_lines(reg: dict) -> str:
     return "\n".join(out)
 
 
-def _register_block(reg: dict, limit: int | None) -> str:
+FAMILY = {"claude": "claude", "grok-bot": "grok"}
+
+
+def _contrast(reg: dict, family: str | None, limit: int | None) -> list[dict]:
+    """One pair per record: the one made by the model family the target runs on when there is one, else any."""
+    best: dict[str, dict] = {}
+    for t in reg.get("contrast", []):
+        own = bool(family) and str(t.get("family", "")).startswith(family)
+        if t["id"] not in best or (own and not best[t["id"]][0]):
+            best[t["id"]] = (own, t)
+    out = [t for _, t in sorted(best.values(), key=lambda x: (not x[0], -x[1].get("strength", 0)))]
+    return out if limit is None else out[:limit]
+
+
+def _triple(t: dict, i: int) -> str:
+    ctx = ("In reply to:\n\n~~~text\n" + t["reply_to"].strip() + "\n~~~\n\n") if t.get("reply_to") else ""
+    return (f"### Contrast {i}\n\n" + ctx + "Default draft. Do not write like this:\n\n~~~text\n" + t["default"].strip() + "\n~~~\n\n"
+            "The author wrote:\n\n~~~text\n" + t["real"].strip() + "\n~~~\n\n" + "Difference: " + t["why"].strip() + "\n")
+
+
+def _register_block(reg: dict, limit: int | None, family: str | None = None, contrast_limit: int | None = None) -> str:
     title = f"{REGISTER.get(reg['register'], reg['register'])}, {LANG.get(reg['lang'], reg['lang'])}"
-    examples = reg["examples"] if limit is None else reg["examples"][:limit]
-    return "\n".join([
+    triples = _contrast(reg, family, contrast_limit)
+    shown = {t["id"] for t in triples}
+    examples = [e for e in reg["examples"] if e["id"] not in shown]
+    examples = examples if limit is None else examples[:limit]
+    out = [
         f"## {title}", "", "Measured profile:", "", reg["profile"], "",
         "AI markers, judged against the author's own writing:", "", _marker_lines(reg), "",
-        f"Real messages ({len(examples)}). Imitate how they are written, never what they say.", "",
-        "\n".join(_example(e, i) for i, e in enumerate(examples, 1)),
-    ])
+    ]
+    if triples:
+        out += [f"Default against real ({len(triples)}). Each pair is the same message twice: first what an assistant writes by default, "
+                "then what the author sent. Write like the second.", "", "\n".join(_triple(t, i) for i, t in enumerate(triples, 1))]
+    out += [f"Real messages ({len(examples)}). Imitate how they are written, never what they say.", "",
+            "\n".join(_example(e, i) for i, e in enumerate(examples, 1))]
+    return "\n".join(out)
 
 
 def _core(pack: dict, where: str) -> str:
@@ -127,50 +160,78 @@ def _frontmatter(pack: dict) -> str:
     return f"---\nname: {name}\ndescription: {desc}\n---\n\n"
 
 
-def _inline(pack: dict, where: str) -> str:
+def _inline(pack: dict, where: str, family: str | None) -> str:
+    """One file with everything. Shrinks to the character budget: plain examples go first,
+    contrast pairs last, because a pair teaches more per character."""
     settings = pack.get("settings", {})
-    limit, budget = int(settings.get("inline_examples", 10)), int(settings.get("inline_budget", 30000))
-    core = _core(pack, where)
+    limit, pairs = int(settings.get("inline_examples", 10)), int(settings.get("inline_contrast", 2))
+    budget, core = int(settings.get("inline_budget", 30000)), _core(pack, where)
     while True:
-        blocks = "\n\n".join(_register_block(r, limit) for r in pack["registers"])
-        if len(core) + len(blocks) <= budget or limit <= 2:
+        blocks = "\n\n".join(_register_block(r, limit, family, pairs) for r in pack["registers"])
+        if len(core) + len(blocks) <= budget:
             break
-        limit -= 1
+        if limit > 4:
+            limit -= 1
+        elif pairs > 1:
+            pairs -= 1
+        elif limit > 2:
+            limit -= 1
+        elif pairs > 0:
+            pairs -= 1
+        else:
+            break
     return core + "\n# Registers\n\n" + blocks + "\n"
+
+
+WHERE_FOLDER = "Read the reference file for that register and language from the table under Registers, in full, before writing."
+WHERE_INLINE = "Find the section for that register and language under Registers below and read it in full before writing."
+INSTALL = (
+    "# Installing on a Grok Bot\n\n1. Open a one-to-one chat with the Bot.\n2. Paste the whole content of SKILL.md, including the header between the --- lines.\n"
+    "3. Ask the Bot to save it as a private skill.\n4. Enable the skill for that Bot under Private skills.\n\n"
+    "If the Bot says the text is too long, lower `inline_examples` or `inline_budget` in voiceforge.toml, then run pack and compile again.\n")
+
+
+def skill_name(pack: dict) -> str:
+    return "voice-" + _slug(pack["name"])
+
+
+def render(pack: dict) -> dict[str, dict[str, str]]:
+    """Every target as {relative path: text}. Nothing is written."""
+    name, table, refs = skill_name(pack), ["| Register | Language | File |", "| --- | --- | --- |"], {}
+    for reg in pack["registers"]:
+        fname = f"{reg['register']}.{reg['lang']}.md"
+        refs[f"references/{fname}"] = _register_block(reg, None, FAMILY["claude"], None) + "\n"
+        table.append(f"| {REGISTER.get(reg['register'], reg['register'])} | {LANG.get(reg['lang'], reg['lang'])} | references/{fname} |")
+    skill = _frontmatter(pack) + _core(pack, WHERE_FOLDER) + "\n## Registers\n\n" + "\n".join(table) + "\n"
+    return {
+        "claude": {f"{name}/SKILL.md": skill, **{f"{name}/{k}": v for k, v in refs.items()}},
+        "grok-bot": {"SKILL.md": _frontmatter(pack) + _inline(pack, WHERE_INLINE, FAMILY["grok-bot"]), "INSTALL.md": INSTALL},
+        "generic": {"system-prompt.md": _inline(pack, WHERE_INLINE, None)},
+    }
+
+
+def system_text(pack: dict, target: str, register: str, lang: str, rendered: dict | None = None) -> str:
+    """What a model has in front of it when it drafts with a target. For the Claude
+    folder that is the skill plus the one reference file it is told to read."""
+    files = (rendered or render(pack))[target]
+    if target == "claude":
+        name = skill_name(pack)
+        return files[f"{name}/SKILL.md"] + "\n\n" + files.get(f"{name}/references/{register}.{lang}.md", "")
+    return files["SKILL.md" if target == "grok-bot" else "system-prompt.md"]
 
 
 def compile_pack(pack_dir, out_dir) -> dict:
     pack, out = load_pack(pack_dir), Path(out_dir)
-    name = "voice-" + _slug(pack["name"])
-    written = {}
-
-    # Claude: a skill folder with one reference file per register
-    folder = out / "claude" / name
-    (folder / "references").mkdir(parents=True, exist_ok=True)
-    table = ["| Register | Language | File |", "| --- | --- | --- |"]
-    for reg in pack["registers"]:
-        fname = f"{reg['register']}.{reg['lang']}.md"
-        (folder / "references" / fname).write_text(_register_block(reg, None) + "\n", encoding="utf-8")
-        table.append(f"| {REGISTER.get(reg['register'], reg['register'])} | {LANG.get(reg['lang'], reg['lang'])} | references/{fname} |")
-    where = "Read the reference file for that register and language from the table under Registers, in full, before writing."
-    (folder / "SKILL.md").write_text(_frontmatter(pack) + _core(pack, where) + "\n## Registers\n\n" + "\n".join(table) + "\n", encoding="utf-8")
-    archive = out / "claude" / f"{name}.skill"
+    name, written, rendered = skill_name(pack), {}, render(pack)
+    for target, files in rendered.items():
+        for rel, text in files.items():
+            p = out / target / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text, encoding="utf-8")
+        written[target] = [str(out / target / rel) for rel in files if not rel.endswith("INSTALL.md") and "/references/" not in rel]
+    folder, archive = out / "claude" / name, out / "claude" / f"{name}.skill"
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
-        for f in sorted(folder.rglob("*")):
-            if f.is_file():
-                z.write(f, f"{name}/{f.relative_to(folder)}")
+        for rel, text in sorted(rendered["claude"].items()):
+            z.writestr(rel, text)
     written["claude"] = [str(folder), str(archive)]
-
-    # Grok Bot and anything else that takes one file
-    where = "Find the section for that register and language under Registers below and read it in full before writing."
-    inline = _inline(pack, where)
-    for target, text in (("grok-bot/SKILL.md", _frontmatter(pack) + inline), ("generic/system-prompt.md", inline)):
-        p = out / target
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(text, encoding="utf-8")
-        written[target.split("/")[0]] = [str(p)]
-    (out / "grok-bot" / "INSTALL.md").write_text(
-        "# Installing on a Grok Bot\n\n1. Open a one-to-one chat with the Bot.\n2. Paste the whole content of SKILL.md, including the header between the --- lines.\n"
-        "3. Ask the Bot to save it as a private skill.\n4. Enable the skill for that Bot under Private skills.\n\n"
-        "If the Bot says the text is too long, lower `inline_examples` or `inline_budget` in voiceforge.toml, then run pack and compile again.\n", encoding="utf-8")
     return written

@@ -1,4 +1,4 @@
-"""Command line: ingest, review, pack, compile, check."""
+"""Command line: ingest, review, pack, contrast, compile, eval, check."""
 from __future__ import annotations
 
 import argparse
@@ -6,7 +6,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import adapters, check as checker, compile as compiler, pipeline
+from . import adapters, check as checker, compile as compiler, contrast as contraster, evaluate, llm, pipeline
 from .records import read_jsonl, write_jsonl
 
 
@@ -66,6 +66,51 @@ def _compile(a) -> int:
     return 0
 
 
+def _contrast(a) -> int:
+    cfg = pipeline.load_config(a.config)
+    try:
+        res = contraster.build(a.pack, cfg, a.model, a.per_group)
+    except llm.Pending as p:
+        print(p)
+        return 3
+    except RuntimeError as e:
+        print(e, file=sys.stderr)
+        return 1
+    print(f"contrast pairs written with {res['model']} (family {res['family']}):")
+    for group, n in res["groups"].items():
+        print(f"  {group}: {n}")
+    print("run compile to put them into the skills")
+    return 0
+
+
+def _eval(a) -> int:
+    cfg = pipeline.load_config(a.config)
+    targets = [t.strip() for t in a.targets.split(",") if t.strip()]
+    try:
+        res = evaluate.run(a.pack, cfg, a.model, targets, a.judge, a.run, a.limit, a.baseline_from, not a.no_baseline, a.dry_run)
+    except llm.Pending as p:
+        print(p)
+        return 3
+    except RuntimeError as e:
+        print(e, file=sys.stderr)
+        return 1
+    if a.dry_run:
+        c, ch = res["calls"], res["characters_sent"]
+        print(f"{res['items']} held-out messages, arms: {', '.join(res['arms'])}")
+        print(f"calls: {c['brief']} brief, {c['draft']} draft, {c['judge']} judge")
+        print(f"characters sent: about {ch['brief'] + ch['draft']:,} before the judge step (roughly {round((ch['brief'] + ch['draft']) / 4000):,} thousand tokens)")
+        print(f"results would go to {res['run']}")
+        return 0
+    judged = bool(res["judge"])
+    print(f"{res['records']} held-out messages, model {res['model']}\n")
+    for arm, s in res["arms"].items():
+        cells = evaluate._cells(arm, s, judged)
+        line = f"{cells[0]:<28} hard fails {cells[2]:>5}   length {cells[4]:>6}   style {cells[5]}   gap closed {cells[6]:>5}"
+        print(line + (f"   taken for the author {cells[7]}" if judged and cells[7] else ""))
+    print(f"\nfull table: {res['path']}/results.md\nblind test sheet: {res['path']}/blind.md")
+    return 0
+
+
 def _check(a) -> int:
     pack = compiler.load_pack(a.pack)
     reg = next((r for r in pack["registers"] if r["register"] == a.register and r["lang"] == a.lang), None)
@@ -108,6 +153,26 @@ def main(argv=None) -> int:
     s.add_argument("--pack", required=True)
     s.add_argument("--out", default="out")
     s.set_defaults(fn=_compile)
+
+    s = sub.add_parser("contrast", help="build default-against-real pairs with a model")
+    s.add_argument("--config", default="voiceforge.toml")
+    s.add_argument("--pack", required=True)
+    s.add_argument("--model", required=True, help="a [models.<name>] entry from the config, or manual")
+    s.add_argument("--per-group", type=int, help="pairs per register and language (default 4)")
+    s.set_defaults(fn=_contrast)
+
+    s = sub.add_parser("eval", help="draft the held-out messages again and measure them against the real ones")
+    s.add_argument("--config", default="voiceforge.toml")
+    s.add_argument("--pack", required=True)
+    s.add_argument("--model", required=True, help="a [models.<name>] entry from the config, or manual")
+    s.add_argument("--targets", default="grok-bot", help="comma-separated: generic, grok-bot, claude, installed")
+    s.add_argument("--judge", help="a model that picks the real message out of each pair")
+    s.add_argument("--limit", type=int, default=10, help="held-out messages per register and language")
+    s.add_argument("--run", help="name of the run folder under <pack>/eval (default: date and model)")
+    s.add_argument("--baseline-from", help="reuse the default drafts of an earlier run instead of writing new ones")
+    s.add_argument("--no-baseline", action="store_true", help="skip the default arm")
+    s.add_argument("--dry-run", action="store_true", help="print the number of calls and the amount of text, call nothing")
+    s.set_defaults(fn=_eval)
 
     s = sub.add_parser("check", help="check a draft against a register of the pack")
     s.add_argument("--pack", required=True)
