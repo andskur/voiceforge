@@ -1,0 +1,69 @@
+# Copy to voiceforge.toml (git-ignored) and fill in.
+owner = "Your Name"
+# Every address you send mail from.
+own_emails = ["you@example.com"]
+# Every spelling of your name as it appears in LinkedIn and Telegram exports.
+own_names = ["Your Name"]
+
+[cutoff]
+# Text written after this date is kept only when it is short, because longer
+# recent text is more likely to be AI-drafted. Empty string means no cut-off.
+email = "2025-12-31"
+dm = ""
+comment = "2025-12-31"
+post = "2025-12-31"
+chat = ""
+short_words = 40
+
+[pack]
+name = "yourname"
+min_records = 8        # a register and language needs this many kept records
+bank_size = 60         # examples per register in the Claude skill
+inline_examples = 10   # examples per register in single-file targets
+inline_contrast = 2    # default-against-real pairs per register in single-file targets
+contrast_per_group = 4 # pairs built per register and language by `voiceforge contrast`
+inline_budget = 30000  # character budget for single-file targets
+card_budget = 1500     # character budget for the compact card
+heldout_share = 0.1
+
+# Rules you set yourself. They go into every target and win over what was measured.
+[rules]
+always = []            # for example "write dates as 3 March, never 03/03"
+never = []             # for example "the word synergy"
+keep = []              # typed habits the Correct mode must not fix, for example "plz"
+
+# A different copy of the marker base, relative to this file. Empty means the one shipped with voiceforge.
+# markers_path = "../ai-human-markers/markers.json"
+
+# Optional authorship-embedding score in eval. Needs: pip install sentence-transformers
+# [eval]
+# embedding = "AnnaWegmann/Style-Embedding"
+
+# Models for the two steps that need one: contrast and eval.
+# The key is read from the environment variable named in key_env. Never put a key in this file.
+# family says whose default a contrast pair shows: the Grok Bot skill prefers "grok", the Claude skill "claude".
+
+# [models.grok]
+# provider = "openai"                 # any OpenAI-compatible chat completions API
+# base_url = "https://api.x.ai/v1"
+# model = "grok-4.7"
+# key_env = "XAI_API_KEY"
+# family = "grok"
+
+# [models.claude]
+# provider = "anthropic"
+# model = "claude-sonnet-5-5"
+# key_env = "ANTHROPIC_API_KEY"
+# family = "claude"
+
+# [models.claude-code]
+# provider = "command"                # prompt on standard input, answer on standard output
+# command = ["claude", "-p"]
+# family = "claude"
+
+# Mailboxes for `voiceforge desk --mailbox <name>`. Mail is read over IMAP, read-only. Nothing is ever sent.
+# The password is an app password in the environment variable named here. Never put it in this file.
+# [desk.mailboxes.personal]
+# user = "you@gmail.com"
+# password_env = "VF_IMAP_PERSONAL"
+# query = "in:inbox is:unread category:primary newer_than:14d"

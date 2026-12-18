@@ -60,3 +60,10 @@ keep = []              # typed habits the Correct mode must not fix, for example
 # provider = "command"                # prompt on standard input, answer on standard output
 # command = ["claude", "-p"]
 # family = "claude"
+
+# Mailboxes for `voiceforge desk --mailbox <name>`. Mail is read over IMAP, read-only. Nothing is ever sent.
+# The password is an app password in the environment variable named here. Never put it in this file.
+# [desk.mailboxes.personal]
+# user = "you@gmail.com"
+# password_env = "VF_IMAP_PERSONAL"
+# query = "in:inbox is:unread category:primary newer_than:14d"

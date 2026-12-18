@@ -222,6 +222,12 @@ def run(jobs: list[dict], m: dict, workdir, stage: str, quiet: bool = False) -> 
                 fh.flush()
             if not quiet and (n % 10 == 0 or n == len(todo)):
                 print(f"  {stage}: {n}/{len(todo)}", file=sys.stderr)
+    fresh = [done[j["id"]] for j in todo if j["id"] in done]
+    if len(fresh) >= 3 and len(set(fresh)) == 1 and len(fresh[0]) >= 20 and len({j["prompt"] for j in todo}) > 1:
+        # One identical answer to different prompts is an error message from the program, not a model answer. Do not keep it.
+        bad = {j["id"] for j in todo}
+        write_jsonl(resp_path, [r for r in _load(resp_path) if r.get("id") not in bad])
+        raise RuntimeError(f"{stage}: every call returned the same text, so nothing was saved. The text: {fresh[0][:200]}")
     if errors:
         raise RuntimeError(f"{stage}: {len(errors)} calls failed, {sum(1 for j in todo if j['id'] not in done)} of {len(todo)} still open "
                            f"(answers so far are saved, run again to continue). First error: {errors[0]}")

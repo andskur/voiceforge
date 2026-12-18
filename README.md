@@ -2,9 +2,9 @@
 
 Turns a person's own writing into a voice pack, and compiles that pack into skills so AI assistants draft the way that person writes.
 
-Status: 0.3.0. Every part of the design in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) now has a first implementation, tested on synthetic data. Nothing has been run on real exports or against live model services yet. [What is built and what is not](#what-is-built-and-what-is-not) has the list.
+Status: 0.4.0. Every part of the design in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) has a first implementation. It has been through ten end-to-end rounds on generated data, recorded in [docs/E2E.md](docs/E2E.md), which found and fixed 18 defects. It has not been run on real exports, a live model service or a real mailbox. [What is built and what is not](#what-is-built-and-what-is-not) has the list. MIT licence.
 
-Ingest, review, pack, learn, compile, install, check and the MCP server run on your machine and call nothing. Four steps send text to the model you name: contrast, moves, eval, and a lens built with `--model`. The corpus, the review list, the packs, the lenses and the compiled skills are git-ignored and never belong in this repository.
+Ingest, review, pack, learn, compile, install, check and the MCP server run on your machine and call nothing. Five steps send text to the model you name: contrast, moves, eval, desk, and a lens built with `--model`. The corpus, the review list, the packs, the lenses and the compiled skills are git-ignored and never belong in this repository.
 
 # What it does
 
@@ -16,7 +16,8 @@ Ingest, review, pack, learn, compile, install, check and the MCP server run on y
 6. **Compile** writes the skills and the other targets. **Install** puts them where an agent reads them.
 7. **Eval** (optional, needs a model) rewrites held-out messages with and without the skill and measures both against what you really wrote.
 8. **Check** compares any draft with your measured baseline. The **MCP server** gives an assistant the same things at the moment it drafts.
-9. **Lens** builds a style lens from an author's books or articles, to reshape your own text.
+9. **Desk** drafts a reply to every message that waits, from a queue file or straight from a mailbox. Drafts only.
+10. **Lens** builds a style lens from an author's books or articles, to reshape your own text.
 
 Registers: email, direct messages, comments, posts, chat, X posts, X replies and dev (commit messages, pull request descriptions, review comments, issues). One profile per register and language.
 
@@ -26,7 +27,8 @@ Python 3.11 or newer. No dependencies.
 
 ```bash
 pip install -e .
-cp voiceforge.example.toml voiceforge.toml     # fill in your name and addresses
+voiceforge init ~/voice --owner "Your Name"    # a private workspace: config, corpus, packs, inbox
+cd ~/voice                                     # then fill in your addresses in voiceforge.toml
 
 voiceforge ingest \
   --gmail exports/Sent.mbox \
@@ -64,7 +66,11 @@ voiceforge learn   --pack packs/<name>                   # read the feedback inb
 voiceforge compile --pack packs/<name>                   # the next version of every target
 ```
 
-Ingest can be run again with more sources at any time. Records are merged by id and your review decisions are kept.
+Ingest can be run again with more sources at any time. Records are merged by id and your review decisions are kept. It prints how many records each source gave, and says so when a source gave none.
+
+## The workspace
+
+`voiceforge init` makes a folder with `voiceforge.toml`, `data/`, `packs/`, `inbox/`, `lenses/` and `exports/`, and starts a git repository in it. This repository, the engine, holds no personal data. The workspace does, so keep it in a private repository of its own. Its `.gitignore` leaves out raw exports and compiled skills, which can be rebuilt, and keeps the corpus, the packs, the evaluation results and the feedback inbox under version control. Point the inbox at it with `export VOICEFORGE_INBOX="$PWD/inbox"`.
 
 # Getting the exports
 
@@ -211,7 +217,7 @@ voiceforge ingest --x exports/x-archive.zip
 Notes:
 
 - Voiceforge reads `data/tweets.js` only. Posts go to the `xpost` register and replies to `xreply`. Reposts are skipped, and so are the leading @names of a reply and the shortened links.
-- Long posts written in the long-post editor are stored in another file of the archive and are not read yet.
+- Long posts written in the long-post editor are read from `data/note-tweet.js` into the `post` register. That reader is written from the known layout of the file and has not seen a real one.
 
 ## GitHub
 
@@ -279,6 +285,8 @@ Text is set aside by default when it carries one of these flags:
 | `long` | too long to be a short message |
 | `duplicate`, `tiny` | repeated or empty of content |
 
+The review list has a `provenance` column: `typed` for text that is kept as yours, `AI-drafted` for text with an AI marker or an AI co-author line, `unknown` for long recent or pasted text. Text you edited after a model wrote it is never in the corpus. It lives in the feedback inbox.
+
 The cut-off exists because recent text is the most likely to be AI-drafted, and a voice pack built on AI drafts teaches the skill the wrong voice. Set the dates in `voiceforge.toml`.
 
 # What comes out
@@ -311,6 +319,16 @@ python scripts/voice.py log      --register email --lang en --draft-file draft.t
 ```
 
 An agent that can run scripts gets the real messages closest to the one it is answering. An agent that cannot reads the reference file, which holds the full bank.
+
+## Greeting and sign-off per recipient
+
+Pack records, per register, which greeting and sign-off you use with each person you wrote to three times or more, and with each mail domain where your forms differ from your usual ones. People are stored as a hash of their address, never by name. A host that knows who the message is for passes the address and gets one line back, for example: to this recipient the author opens with "Hey," and closes with "Cheers,".
+
+- skill folder: `python scripts/voice.py examples ... --recipient anna@example.com`
+- MCP: the `recipient` argument of `voice_context`
+- desk: automatic for mail
+
+This works for email only, where the address is known. A short hash of an address is not strong protection: someone who has the pack and guesses an address can confirm it.
 
 ## Install
 
@@ -376,13 +394,13 @@ voiceforge mcp --pack /absolute/path/to/packs/<name>
 
 | Tool | Does |
 | --- | --- |
-| `voice_context` | returns the measured profile, house rules, learned rules, corrections, pairs and the real messages closest to the situation |
+| `voice_context` | returns the measured profile, house rules, the recipient's forms, learned rules, corrections, pairs and the real messages closest to the situation |
 | `voice_check` | checks a draft against your baseline and returns hard and soft findings |
 | `voice_log` | records a draft and the text you kept in the feedback inbox |
 
 Claude Code: `claude mcp add voice -- voiceforge mcp --pack /absolute/path/to/packs/<name>`. Other hosts take the same command in their MCP settings.
 
-The server speaks the initialize-based MCP protocol, versions 2024-11-05 to 2025-11-25. A client on the 2026-07-28 revision first probes with `server/discover`, gets "method not found", and falls back to `initialize`, as that revision's compatibility rule describes. It has been tested against scripted messages, not against a real client.
+The server speaks the initialize-based MCP protocol, versions 2024-11-05 to 2025-11-25. A client on the 2026-07-28 revision first probes with `server/discover`, gets "method not found", and falls back to `initialize`, as that revision's compatibility rule describes. It has been tested with the official Python client library (`mcp` 2.3.0), which connected, listed the tools and called all three. It has not been tested inside Claude Code, Cursor or another host.
 
 A Grok Bot cannot reach a server on your machine, so its skill carries a fixed set of examples instead.
 
@@ -420,6 +438,38 @@ family = "claude"
 - Every answer is saved as it arrives. A run that stops halfway continues where it stopped, and nothing is asked twice.
 
 What leaves your machine: for each sampled message, the message itself and the excerpt it replies to (brief step), then the brief, the excerpt and, for skill arms, the whole skill text (draft step). Use `--dry-run` on eval to see the number of calls and the amount of text first.
+
+# Reply desk
+
+One command, a draft for every message that waits.
+
+```bash
+voiceforge desk --pack packs/<name> --model grok --queue queue.jsonl
+voiceforge desk --pack packs/<name> --model grok --mailbox personal --mailbox work
+voiceforge desk --pack packs/<name> --model grok --mailbox personal --save-drafts
+```
+
+For each message the desk builds the voice context (the real messages closest to it, the recipient's forms), has the model draft, runs the check, and allows one redraft when the check finds a hard problem. It writes `desk/<run>/index.html`: every message with its draft in an editable box, the remaining flags, a "Copy draft" button and a "Copy feedback line" button that copies the draft and your edited text as one line for the feedback inbox. The page loads nothing from the network.
+
+When a reply depends on a decision or a fact only you have, the model is told not to guess. The card then shows the question instead of a draft. Put your answer in the `note` field of the queue line, in your own words, and run the desk again.
+
+A queue file has one JSON object per line: `text` (the message to answer), and optionally `register`, `lang`, `sender`, `subject`, `recipient`, `note`.
+
+## Mailboxes
+
+```toml
+[desk.mailboxes.personal]
+user = "you@gmail.com"
+password_env = "VF_IMAP_PERSONAL"      # the name of an environment variable that holds an app password
+# host = "imap.gmail.com"
+# query = "in:inbox is:unread category:primary newer_than:14d"     # Gmail search syntax
+```
+
+- The password is an app password that you create in your Google account and put in your environment. It is never read from the config file.
+- Mail is fetched over IMAP from a mailbox opened read-only, and is not marked as read. Notifications, calendar mail and your own mail are skipped.
+- **Nothing is ever sent.** IMAP cannot send mail. With `--save-drafts`, each finished draft is put into the Drafts folder, threaded under the message it answers. Without that flag the mailbox is only read.
+- The mail part has been tested against a stand-in mailbox, not against Gmail.
+- The desk sends each waiting message, and the voice context built for it, to the model you name.
 
 # Moves
 
@@ -527,7 +577,7 @@ A lens reshapes text you wrote in the manner of an author: rhythm, structure and
 ```bash
 voiceforge lens build --name didion --author "Joan Didion" --genre essay --source books/one.epub --source books/two.txt [--model claude]
 voiceforge lens compile --lens lenses/didion          # writes out/lens/
-voiceforge lens check --lens lenses/didion draft.txt  # exit code 1 if the draft repeats the source
+voiceforge lens check --lens lenses/didion --file draft.txt  # exit code 1 if the draft repeats the source
 ```
 
 Sources: `.txt`, `.md`, `.html`, `.epub`, and `.pdf` when the `pdftotext` program is installed.
@@ -561,18 +611,17 @@ Built and tested on synthetic data:
 - sources: Gmail, Claude and ChatGPT chats, LinkedIn, Telegram, X, GitHub history, text files
 - pack: measured profile, example bank, held-out set, house rules, contrast pairs, moves, corrections and rules learned from edits
 - targets: Claude skill folder with scripts, Grok Bot skill, system prompt, ChatGPT files, compact card, instruction files, API messages, portable build, install
-- runtime: MCP server with three tools, feedback inbox, learner
+- runtime: MCP server with three tools, feedback inbox, learner, reply desk with a queue file or IMAP, greeting and sign-off per recipient
+- workspace: `voiceforge init`
 - evaluation: seven measures, model judge, blind sheet, regression gate
 - author lenses with the overlap check
 - marker base with validation
 
-Not done, on purpose:
+Not done:
 
-- **Nothing has run on real data or live services.** Every test uses generated exports and a stand-in model. The first real run will find format differences.
-- **The marker base is not its own repository yet.** It is separable (one file, own version, own documentation, external path supported). Publishing it is a decision about a public repository and a licence, which is yours.
-- **No licence file.** The engine is written to be opened later, and the licence is your choice.
-- **The reply desk is not switched to the pack.** That app is paused at the spec stage. The MCP server is the interface it would use.
-- **Per-recipient greeting and sign-off** are not built. Recipients are stored as hashes, so the pack cannot name them.
+- **Nothing has run on real data, a live model service or a real mailbox.** Every test uses generated exports, a stand-in model and a stand-in mailbox. The first real run will find differences.
+- **The hosted reply desk app is still paused.** That is the browser app with a Gmail connector, stopped at the spec stage. The local desk above is its engine.
+- **The marker base is prepared as its own repository** (`ai-human-markers`), kept private until you decide to open it. This repository carries a copy and can read another one through `markers_path`.
 
 # Limits
 
@@ -608,19 +657,25 @@ voiceforge/
   evaluate.py     evaluation on the held-out records, regression gate
   mcp.py          MCP server
   lens.py         author lenses and the overlap check
+  desk.py         reply desk: queue or IMAP in, a page of drafts out
+  workspace.py    the private workspace scaffold
   cli.py          command line
-docs/             architecture and the marker base format
+docs/             architecture, the marker base format, the end-to-end record
 tests/            synthetic exports for every source, a stand-in model, end-to-end tests
 ```
 
 # Tests
 
 ```bash
-python -m unittest tests.test_pipeline tests.test_models tests.test_roadmap
+python -m unittest discover -s tests -t .
 ```
 
-The fixtures are synthetic and the model is a stand-in script. No real data is in the repository and the tests call no service.
+43 tests. The fixtures are synthetic, the model is a stand-in script and the mailbox is a stand-in class. No real data is in the repository and the tests call no service. `tests/test_e2e.py` holds a regression test for every defect the end-to-end rounds found, and checks that every command and flag shown in this README exists.
+
+# Licence
+
+MIT. See [LICENSE](LICENSE). It covers the code and the marker base. It does not cover anything you build with it: your corpus, your packs and your compiled skills are yours and stay private.
 
 # Next
 
-A first run on real exports and the fixes it brings, the long-post file of the X archive, per-recipient forms, the reply desk on top of the MCP server, and opening the marker base.
+A first run on real exports and the fixes it brings, a run against a live model, the desk against a real mailbox, and opening the marker base.

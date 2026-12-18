@@ -38,6 +38,16 @@ def judge_prompt(refs: list[str], a: str, b: str, register: str) -> str:
         "Which one was written by the person? Answer with a single letter, A or B.\n")
 
 
+def pick(answer: str) -> str | None:
+    """The letter a judge chose, or None when the answer does not commit to one. Tolerates a sentence around the letter."""
+    text = (answer or "").strip()
+    bare = text.strip("*`'\"().: \n")
+    if bare in ("A", "B"):
+        return bare
+    m = re.search(r"(?:answer|choice|pick|written by the person)\W{0,12}(?:is|was|:)?\W{0,6}\b([AB])\b", text, re.I) or re.match(r"^\W*([AB])\b(?!\s+(?:is|was|sounds|reads|has|uses|and)\b)", text)
+    return m.group(1).upper() if m else None
+
+
 def _draft_first(arm: str, item_id: str) -> bool:
     return int(hash_id("order", arm, item_id), 16) % 2 == 0
 
@@ -169,7 +179,7 @@ def run(pack_dir, cfg: dict, model_name: str, targets: list[str], judge_name: st
         for reg in pack["registers"]:
             g = f"{reg['register']}.{reg['lang']}"
             texts = [t for i, t in drafts[arm].items() if by_id[i]["group"] == g]
-            if not texts or (group and g != group):
+            if (group and g != group) or sum(wc(x) for x in texts) < 60:       # rates per 1,000 words mean nothing on a few words
                 continue
             base, mine = reg["stats"].get("marker_rates", {}), markers.rates(texts, reg["lang"])
             ai = [m["id"] for m in markers.load()["markers"] if m["kind"] == "ai" and m["id"] in mine]
@@ -190,8 +200,8 @@ def run(pack_dir, cfg: dict, model_name: str, targets: list[str], judge_name: st
         for arm in order[1:]:
             picks[arm] = {}
             for i in drafts[arm]:
-                found = re.findall(r"\b([AB])\b", answers.get(f"judge|{arm}|{i}", ""))
-                picks[arm][i] = None if not found else (found[0] == "A") == _draft_first(arm, i)
+                letter = pick(answers.get(f"judge|{arm}|{i}", ""))
+                picks[arm][i] = None if not letter else (letter == "A") == _draft_first(arm, i)
 
     def summary(arm: str, group: str | None = None) -> dict:
         sel = {i: r for i, r in rows[arm].items() if group is None or r["group"] == group}

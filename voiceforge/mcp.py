@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 from . import __version__, check as checker, learn
-from .compile import _house, _register_block, load_pack
+from .compile import _house, _register_block, load_pack, recipient_note
 from .retrieve import Bank
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -26,6 +26,7 @@ TOOLS = [
     {"name": "voice_context", "description": "Get what is needed to draft in the author's voice: measured profile, rules learned from edits, "
      "corrected drafts, default-against-real pairs and the author's real messages closest to the situation. Call before drafting anything the author will send.",
      "inputSchema": {"type": "object", "properties": {**_REG, "situation": {"type": "string", "description": "The message being answered, or a line on what the text is about"},
+                                                     "recipient": {"type": "string", "description": "Email address of the person being written to, if known"},
                                                      "k": {"type": "integer", "description": "Number of real messages to return", "default": 5}}, "required": ["register"]}},
     {"name": "voice_check", "description": "Check a draft against the author's measured baseline. Returns hard and soft findings. It never rewrites.",
      "inputSchema": {"type": "object", "properties": {**_REG, "text": {"type": "string"}}, "required": ["register", "text"]}},
@@ -47,15 +48,20 @@ def _reg(pack: dict, args: dict) -> dict:
     return reg
 
 
+def context(pack: dict, reg: dict, situation: str = "", recipient: str = "", k: int = 5) -> str:
+    """Everything needed to draft one text: house rules, the recipient's forms, the profile, pairs and the closest real messages."""
+    reg = copy.copy(reg)
+    shown = {t["id"] for t in reg["contrast"]}
+    reg["examples"] = Bank([e for e in reg["examples"] if e["id"] not in shown]).nearest(situation, max(1, min(12, k)))
+    note = recipient_note(reg.get("recipients") or {}, recipient)
+    return (f"Write as {pack['owner']}. Imitate how the real messages are written, never what they say. Take facts only from the thread and the author.\n\n"
+            + _house(pack) + (note + "\n\n" if note else "") + _register_block(reg, None, None, 2, compact=True))
+
+
 def call(pack_dir, inbox, name: str, args: dict) -> str:
     pack = load_pack(pack_dir)
     if name == "voice_context":
-        reg = copy.copy(_reg(pack, args))
-        k = max(1, min(12, int(args.get("k") or 5)))
-        shown = {t["id"] for t in reg["contrast"]}
-        reg["examples"] = Bank([e for e in reg["examples"] if e["id"] not in shown]).nearest(str(args.get("situation") or ""), k)
-        return (f"Write as {pack['owner']}. Imitate how the real messages are written, never what they say. Take facts only from the thread and the author.\n\n"
-                + _house(pack) + _register_block(reg, None, None, 2, compact=True))
+        return context(pack, _reg(pack, args), str(args.get("situation") or ""), str(args.get("recipient") or ""), int(args.get("k") or 5))
     if name == "voice_check":
         reg = _reg(pack, args)
         res = checker.check(str(args.get("text") or ""), reg["stats"], reg["examples"])

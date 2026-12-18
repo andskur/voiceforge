@@ -1,7 +1,6 @@
 import io
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -145,7 +144,7 @@ class RoadmapTest(unittest.TestCase):
         self.assertTrue(block.startswith("<!-- voiceforge:start voice-sam -->") and block.rstrip().endswith("<!-- voiceforge:end -->"))
         self.assertIn("commit messages, pull request descriptions", block)
         self.assertIn("use the skill `voice-sam`", block)
-        self.assertTrue(self.files["instructions"]["cursor-rule.mdc"].startswith("---\ndescription: Write as Sam Rivers\nalwaysApply: true\n---"))
+        self.assertTrue(self.files["instructions"]["cursor-rule.mdc"].startswith('---\ndescription: "Write as Sam Rivers"\nalwaysApply: true\n---'))
         msgs = json.loads(self.files["api"]["messages.json"])
         self.assertEqual([m["role"] for m in msgs["email.en"][:4]], ["user", "assistant", "user", "assistant"])
         self.assertTrue(any(m["content"].startswith("Reply to this email:") for m in msgs["email.en"]))
@@ -280,8 +279,8 @@ class RoadmapTest(unittest.TestCase):
         copied, mine = self.root / "copied.txt", self.root / "mine.txt"
         copied.write_text("My own opening line. " + " ".join(paras[4].split()[6:22]) + " and my own ending.")
         mine.write_text("Every word here is mine and repeats nothing from that book at any length, I am quite sure of it.")
-        self.assertEqual(cli.main(["lens", "check", "--lens", str(root / "mill"), str(copied)]), 1)
-        self.assertEqual(cli.main(["lens", "check", "--lens", str(root / "mill"), str(mine)]), 0)
+        self.assertEqual(cli.main(["lens", "check", "--lens", str(root / "mill"), "--file", str(copied)]), 1)
+        self.assertEqual(cli.main(["lens", "check", "--lens", str(root / "mill"), "--file", str(mine)]), 0)
         script = self.out / "lens/lens-mill/scripts/overlap.py"
         self.assertEqual([subprocess.run([sys.executable, str(script), str(f)], capture_output=True).returncode for f in (copied, mine)], [1, 0])
         self.assertEqual(cli.main([*args[:4], "--name", "pd", "--author", "B", "--source", str(book), "--root", str(root), "--public-domain", "--fragment-words", "0"]), 0)

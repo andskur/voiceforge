@@ -115,7 +115,7 @@ def stats(paras: list[str]) -> dict:
         "per_1000_words": {"commas": per(r","), "semicolons": per(r";"), "colons": per(r":"), "dashes": per(r"\u2014|\u2013| - "), "parentheses": per(r"\("),
                            "first_person": per(r"\b(I|me|my|we|our|us)\b"), "second_person": per(r"\b(you|your)\b", re.I), "quotations": per(r"[\"“]")},
         "sentence_openers": [{"word": w, "share": round(100 * c / n, 1)} for w, c in openers.most_common(10)],
-        "starts_with_conjunction": round(100 * sum(c for w, c in openers.items() if w in ("and", "but", "or", "so", "yet", "for", "nor")) / n, 1),
+        "starts_with_conjunction": round(100 * sum(c for w, c in openers.items() if w in ("and", "but", "or", "so", "yet", "nor")) / n, 1),
     }
 
 
@@ -211,6 +211,8 @@ sys.exit(1 if hit else 0)
 
 def load(lens_dir) -> dict:
     root = Path(lens_dir)
+    if not (root / "index.bin").exists():
+        raise SystemExit(f"no lens at {root}. Run `voiceforge lens build` first, or check the path.")
     lens = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
     lens["stats"] = json.loads((root / "stats.json").read_text(encoding="utf-8"))
     lens["devices"] = (root / "devices.md").read_text(encoding="utf-8").strip()
@@ -228,7 +230,7 @@ def skill(lens: dict, scripts: bool) -> str:
     private = ("This lens was built from work that is in copyright. It is for the owner's private use and must not be shared or published."
                if lens["distribution"] == "private" else "This lens was built from work in the public domain.")
     parts = [
-        f"---\nname: lens-{slug}\ndescription: {desc}\n---\n",
+        f"---\nname: lens-{slug}\ndescription: {json.dumps(desc, ensure_ascii=False)}\n---\n",
         f"# The {a} lens\n\nThis skill reshapes text the user wrote so it moves the way {a}'s {g} writing moves. It changes how the text is built, never what it says.\n",
         "## Rules\n\n"
         "1. Work only on text the user gives. Keep every fact, name, number and claim. Add none.\n"

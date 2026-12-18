@@ -1,33 +1,38 @@
-"""Command line: ingest, review, pack, contrast, moves, learn, compile, install, eval, check, mcp, lens, markers."""
+"""Command line: init, ingest, review, pack, contrast, moves, learn, compile, install, eval, check, desk, mcp, lens, markers."""
 from __future__ import annotations
 
 import argparse
 import json
 import sys
+import tomllib
+import zipfile
 from pathlib import Path
 
-from . import adapters, check as checker, compile as compiler, contrast as contraster, evaluate, learn as learner, lens as lenses, llm, markers, mcp, moves as mover, pipeline
+from . import adapters, check as checker, compile as compiler, contrast as contraster, desk as desker, evaluate, learn as learner, lens as lenses, llm, markers, mcp, moves as mover, pipeline, workspace
 from .records import read_jsonl, write_jsonl
 
 
 def _ingest(a) -> int:
     cfg = pipeline.load_config(a.config)
     existing = {r.id: r for r in read_jsonl(a.records)}
-    new = []
-    for path in a.gmail or []:
-        new += list(adapters.gmail_mbox(path, cfg["own_emails"]))
-    for path in a.chats or []:
-        new += list(adapters.chat_export(path))
-    for path in a.linkedin or []:
-        new += list(adapters.linkedin(path, cfg["own_names"]))
-    for path in a.telegram or []:
-        new += list(adapters.telegram(path, cfg["own_names"]))
-    for path in a.x or []:
-        new += list(adapters.x_archive(path))
-    for path in a.github or []:
-        new += list(adapters.github(path, cfg["own_emails"], cfg["own_names"]))
-    for spec in a.text or []:
-        new += list(adapters.text_files(spec))
+    new, sources = [], []
+    for flag, items, read in (("--gmail", a.gmail, lambda p: adapters.gmail_mbox(p, cfg["own_emails"])), ("--chats", a.chats, adapters.chat_export),
+                              ("--linkedin", a.linkedin, lambda p: adapters.linkedin(p, cfg["own_names"])), ("--telegram", a.telegram, lambda p: adapters.telegram(p, cfg["own_names"])),
+                              ("--x", a.x, adapters.x_archive), ("--github", a.github, lambda p: adapters.github(p, cfg["own_emails"], cfg["own_names"])),
+                              ("--text", a.text, adapters.text_files)):
+        for path in items or []:
+            target = path.partition("=")[2] if flag == "--text" and "=" in path else path
+            if flag != "--text" or "=" in path:
+                if not Path(target).exists():
+                    raise SystemExit(f"{flag} {target}: no such file or folder")
+            try:
+                got = list(read(path))
+            except json.JSONDecodeError as e:
+                raise SystemExit(f"{flag} {target}: not valid JSON ({e.msg}, line {e.lineno})") from None
+            except zipfile.BadZipFile:
+                raise SystemExit(f"{flag} {target}: not a zip file") from None
+            sources.append(f"{target}: {len(got)} records read" + ("" if got else ". Nothing in it was recognised as yours: check the file and the names and addresses in the config"))
+            new += got
     added = 0
     for r in new:
         if r.id in existing:
@@ -37,6 +42,7 @@ def _ingest(a) -> int:
         existing[r.id] = r
     records = pipeline.annotate(list(existing.values()), cfg)
     write_jsonl(a.records, records)
+    print("\n".join(sources))
     print(f"{added} new records, {len(records)} in {a.records}\n\n{pipeline.summary(records)}")
     return 0
 
@@ -113,12 +119,50 @@ def _learn(a) -> int:
             t = {"default": e["draft"], "real": e["final"], "default_words": len(e["draft"].split()), "real_words": len(e["final"].split()), "default_markers": []}
             return llm.call(m, "", contraster.explain_prompt(t, e["register"]).replace("DEFAULT was written by an AI assistant from a brief", "DEFAULT is an earlier draft"))
     res = learner.learn(a.pack, inboxes, explain)
-    print(f"{res['new']} new pairs, {res['total']} in {a.pack}/edits.jsonl")
+    print(f"{res['new']} new pairs, {res['total']} in {a.pack}/edits.jsonl" + (f" ({res['bad_lines']} inbox lines were not valid JSON and were skipped)" if res["bad_lines"] else ""))
     for group, g in res["groups"].items():
         print(f"  {group}: {g['pairs']} pairs, {g['changed']} changed, median edit share {g['edit_share']}, {len(g['rules'])} rules")
     for group, n in res["skipped"].items():
         print(f"  {group}: {n} pairs skipped, the pack has no such register")
     print("run compile to put the corrections and rules into the skills")
+    return 0
+
+
+def _desk(a) -> int:
+    cfg = pipeline.load_config(a.config)
+    boxes = (cfg.get("desk") or {}).get("mailboxes") or {}
+    items = [it for q in a.queue or [] for it in desker.load_queue(q)]
+    chosen = []
+    for name in a.mailbox or []:
+        if name not in boxes:
+            print(f"no [desk.mailboxes.{name}] in the config (defined: {', '.join(sorted(boxes)) or 'none'})", file=sys.stderr)
+            return 2
+        chosen.append(dict(boxes[name], name=name, own_emails=cfg.get("own_emails", [])))
+        got = desker.fetch(chosen[-1], a.limit)
+        print(f"{name}: {len(got)} messages waiting")
+        items += got
+    if not items:
+        print("nothing waiting: give --queue and/or --mailbox")
+        return 0
+    try:
+        res = desker.run(a.pack, cfg, a.model, items, a.out, run_name=a.run)
+    except llm.Pending as p:
+        print(p)
+        return 3
+    except RuntimeError as e:
+        print(e, file=sys.stderr)
+        return 1
+    print(f"{res['drafts']} drafts, {res['questions']} need you first, {res['flagged']} still flagged by the check, {res['skipped']} skipped")
+    print(f"open {res['path']}/index.html")
+    if a.save_drafts:
+        for box in chosen:
+            print(f"{box['name']}: {desker.save_drafts(box, res['results'])} drafts saved to the Drafts folder. Nothing was sent.")
+    return 0
+
+
+def _init(a) -> int:
+    made = workspace.init(a.path, a.owner)
+    print(f"workspace at {a.path}: " + (", ".join(made) + " created" if made else "already set up"))
     return 0
 
 
@@ -295,6 +339,23 @@ def main(argv=None) -> int:
     s.add_argument("--model", help="a model that explains each edit in two sentences (optional)")
     s.set_defaults(fn=_learn)
 
+    s = sub.add_parser("desk", help="draft a reply to every waiting message; drafts only, nothing is sent")
+    s.add_argument("--config", default="voiceforge.toml")
+    s.add_argument("--pack", required=True)
+    s.add_argument("--model", required=True)
+    s.add_argument("--queue", action="append", help="JSON lines: text, and optionally register, lang, sender, subject, recipient, note")
+    s.add_argument("--mailbox", action="append", help="a [desk.mailboxes.<name>] entry: waiting mail is fetched over IMAP, read-only")
+    s.add_argument("--limit", type=int, default=30, help="messages per mailbox")
+    s.add_argument("--out", default="desk")
+    s.add_argument("--run", help="name of the run folder (default: the date and a code for this set of messages)")
+    s.add_argument("--save-drafts", action="store_true", help="also put the drafts into the mailbox's Drafts folder")
+    s.set_defaults(fn=_desk)
+
+    s = sub.add_parser("init", help="set up a private workspace folder for one person's voice")
+    s.add_argument("path")
+    s.add_argument("--owner", default="Your Name")
+    s.set_defaults(fn=_init)
+
     s = sub.add_parser("mcp", help="serve the pack to an assistant over MCP on standard input and output")
     s.add_argument("--pack", required=True)
     s.add_argument("--inbox", help="feedback inbox file (default ~/.voiceforge/inbox/<pack name>.jsonl)")
@@ -302,7 +363,7 @@ def main(argv=None) -> int:
 
     s = sub.add_parser("lens", help="build, compile or check an author lens")
     s.add_argument("action", choices=("build", "compile", "check"))
-    s.add_argument("file", nargs="?", help="for check: the text to test, or - for standard input")
+    s.add_argument("--file", default="-", help="for check: the text to test (default: standard input)")
     s.add_argument("--config", default="voiceforge.toml")
     s.add_argument("--name")
     s.add_argument("--author")
@@ -350,7 +411,19 @@ def main(argv=None) -> int:
     s.set_defaults(fn=_check)
 
     a = p.parse_args(argv)
-    return a.fn(a)
+    try:
+        return a.fn(a)
+    except FileNotFoundError as e:
+        print(f"voiceforge: no such file or folder: {e.filename or e}", file=sys.stderr)
+    except (IsADirectoryError, NotADirectoryError, PermissionError) as e:
+        print(f"voiceforge: cannot read {e.filename or e}: {e.strerror}", file=sys.stderr)
+    except json.JSONDecodeError as e:
+        print(f"voiceforge: a file is not valid JSON ({e.msg}, line {e.lineno})", file=sys.stderr)
+    except tomllib.TOMLDecodeError as e:
+        print(f"voiceforge: the config file is not valid TOML: {e}", file=sys.stderr)
+    except zipfile.BadZipFile:
+        print("voiceforge: a file given as a zip is not a zip file", file=sys.stderr)
+    return 1
 
 
 if __name__ == "__main__":

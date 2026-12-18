@@ -96,8 +96,21 @@ def _top(counter: Counter, need: int, limit: int = 8) -> list[dict]:
     return out
 
 
-def _load(path: Path) -> list[dict]:
-    return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()] if path.exists() else []
+def _load(path: Path, bad: list | None = None) -> list[dict]:
+    """Rows of a JSON-lines file. A line that is not a JSON object is skipped and counted, because an inbox is filled by hand and by paste."""
+    out = []
+    for line in (path.read_text(encoding="utf-8").splitlines() if path.exists() else []):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            row = None
+        if isinstance(row, dict):
+            out.append(row)
+        elif bad is not None:
+            bad.append(line)
+    return out
 
 
 def learn(pack_dir, inboxes: list, explain=None, min_support: int = 2, keep: int = 20) -> dict:
@@ -106,9 +119,9 @@ def learn(pack_dir, inboxes: list, explain=None, min_support: int = 2, keep: int
     manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
     groups = {f"{r['register']}.{r['lang']}" for r in manifest["registers"]}
     edits = {e["id"]: e for e in _load(root / "edits.jsonl")}
-    new = 0
+    new, bad = 0, []
     for path in inboxes:
-        for e in _load(Path(path)):
+        for e in _load(Path(path), bad):
             if not (e.get("draft") and e.get("final") and e.get("register") and e.get("lang")):
                 continue
             e.setdefault("id", hash_id("edit", e["register"], e["lang"], e["draft"], e["final"]))
@@ -145,4 +158,4 @@ def learn(pack_dir, inboxes: list, explain=None, min_support: int = 2, keep: int
         d = root / "registers" / group
         (d / "corrections.jsonl").write_text("".join(json.dumps(c, ensure_ascii=False) + "\n" for c in corrections[-keep:]), encoding="utf-8")
     (root / "learned.json").write_text(json.dumps(learned, ensure_ascii=False, indent=1), encoding="utf-8")
-    return {"new": new, "total": len(rows), "groups": learned, "skipped": dict(skipped)}
+    return {"new": new, "total": len(rows), "groups": learned, "skipped": dict(skipped), "bad_lines": len(bad)}

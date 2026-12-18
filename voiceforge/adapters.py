@@ -65,7 +65,7 @@ def gmail_mbox(path, own_emails: list[str]) -> Iterator[Record]:
     """Sent mail from a Google Takeout mbox. A message counts as sent when it carries the
     Sent label or its From address is one of `own_emails`."""
     own = {e.lower() for e in own_emails}
-    for msg in mailbox.mbox(str(path)):
+    for msg in mailbox.mbox(str(path), create=False):
         sender = [a.lower() for _, a in getaddresses([_header(msg, "From")])]
         labels = _header(msg, "X-Gmail-Labels")
         if not (any(a in own for a in sender) or re.search(r"(^|,)\s*Sent\s*(,|$)", labels)):
@@ -73,7 +73,7 @@ def gmail_mbox(path, own_emails: list[str]) -> Iterator[Record]:
         if re.search(r"(^|,)\s*(Chat|Drafts?)\s*(,|$)", labels):
             continue
         subject = _header(msg, "Subject").strip()
-        raw = _body(msg)
+        raw = re.sub(r"(?m)^>(>*From )", r"\1", _body(msg))      # undo the mbox escaping of lines that start with "From "
         if clean.CAL.match(subject) or clean.AUTO.search(raw[:600]):
             continue
         to = [a.lower() for _, a in getaddresses([_header(msg, "To")]) if a]
@@ -247,25 +247,37 @@ def telegram(path, own_names: list[str]) -> Iterator[Record]:
 
 # ---------------------------------------------------------------- X archive
 
-def _x_file(path) -> str:
+def _x_file(path, names=("tweets.js", "tweet.js")) -> str:
     p = Path(path)
     if p.is_dir():
-        hit = next((f for f in list(p.rglob("tweets.js")) + list(p.rglob("tweet.js"))), None)
+        hit = next((f for n in names for f in p.rglob(n)), None)
         return hit.read_text(encoding="utf-8", errors="replace") if hit else ""
     if p.suffix.lower() == ".zip":
         with zipfile.ZipFile(p) as z:
-            name = next((n for n in z.namelist() if Path(n).name in ("tweets.js", "tweet.js")), None)
+            name = next((n for n in z.namelist() if Path(n).name in names), None)
             return z.read(name).decode("utf-8", "replace") if name else ""
-    return p.read_text(encoding="utf-8", errors="replace")
+    return p.read_text(encoding="utf-8", errors="replace") if p.name in names else ""
+
+
+def _x_json(raw: str) -> list:
+    start = raw.find("[")
+    return json.loads(raw[start:]) if start >= 0 else []
+
+
+def _x_notes(path) -> Iterator[Record]:
+    """Long posts live in their own file of the archive (`data/note-tweet.js`)."""
+    for entry in _x_json(_x_file(path, ("note-tweet.js", "note_tweet.js"))):
+        n = entry.get("noteTweet", entry)
+        text = html.unescape(((n.get("core") or {}).get("text") or n.get("text") or "")).strip()
+        if text:
+            yield Record(id=hash_id("x-note", n.get("noteTweetId") or text[:80]), source="x", register="post", ts=str(n.get("createdAt", ""))[:19],
+                         text=text[:8000], to_kind="public")
 
 
 def x_archive(path) -> Iterator[Record]:
     """Own posts and replies from an X archive (`data/tweets.js`). Reposts are skipped."""
-    raw = _x_file(path)
-    start = raw.find("[")
-    if start < 0:
-        return
-    for entry in json.loads(raw[start:]):
+    yield from _x_notes(path)
+    for entry in _x_json(_x_file(path)):
         t = entry.get("tweet", entry)
         full = html.unescape(t.get("full_text") or t.get("text") or "")
         if not full or full.startswith("RT @") or t.get("retweeted") is True:

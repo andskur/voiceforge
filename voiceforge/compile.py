@@ -33,6 +33,8 @@ def _rows(path: Path) -> list[dict]:
 
 def load_pack(pack_dir) -> dict:
     root = Path(pack_dir)
+    if not (root / "manifest.json").exists():
+        raise SystemExit(f"no voice pack at {root}: manifest.json is missing. Run `voiceforge pack` first, or check the path.")
     pack = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
     learned = json.loads((root / "learned.json").read_text(encoding="utf-8")) if (root / "learned.json").exists() else {}
     for reg in pack["registers"]:
@@ -47,6 +49,7 @@ def load_pack(pack_dir) -> dict:
         reg["corrections"] = _rows(d / "corrections.jsonl")
         reg["learned"] = learned.get(group, {})
         reg["moves"] = (d / "moves.md").read_text(encoding="utf-8").strip() if (d / "moves.md").exists() else ""
+        reg["recipients"] = json.loads((d / "recipients.json").read_text(encoding="utf-8")) if (d / "recipients.json").exists() else {}
     return pack
 
 
@@ -141,6 +144,22 @@ def _glossary(pack: dict) -> str:
     lines = [f"- {m['id'].replace('_', ' ')}: {m['note']}" for m in markers.load()["markers"]
              if m["kind"] == "ai" and m["id"] in used and "pattern" in m and m["id"] != "pasted_subject_line"]
     return "# AI markers\n\nWhat each marker named in the registers means.\n\n" + "\n".join(lines) + "\n\n"
+
+
+def recipient_note(recipients: dict, recipient: str) -> str:
+    """One line on how the author writes to this recipient, or an empty string. `recipient` is an email address."""
+    from .records import hash_id
+    addr = (recipient or "").strip().lower()
+    if not addr or not recipients:
+        return ""
+    form = lambda f: f"opens with \"{f['opener']}\" and closes with \"{f['signoff']}\""
+    hit = recipients.get("people", {}).get(hash_id(addr))
+    if hit:
+        return f"To this recipient ({hit['n']} earlier messages) the author {form(hit)}. Use those forms."
+    kind = recipients.get("kinds", {}).get(addr.split("@")[-1])
+    if kind:
+        return f"To addresses at {addr.split('@')[-1]} ({kind['n']} earlier messages) the author {form(kind)}. Use those forms."
+    return ""
 
 
 FAMILY = {"claude": "claude", "grok-bot": "grok"}
@@ -286,7 +305,7 @@ def _frontmatter(pack: dict) -> str:
     desc = (f"Write, correct or check short text in {owner}'s own voice: email, direct messages, comments, posts and chat. "
             f"Built from {owner.split()[0]}'s real messages and measured habits. Use whenever drafting, replying, rewriting or "
             f"reviewing anything {owner.split()[0]} will send or post under that name, in any language the registers cover.")
-    return f"---\nname: {name}\ndescription: {desc}\n---\n\n"
+    return f"---\nname: {name}\ndescription: {json.dumps(desc, ensure_ascii=False)}\n---\n\n"      # quoted: the text has colons
 
 
 def _inline(pack: dict, where: str, family: str | None, budget: int | None = None, overhead: int = 0) -> str:
@@ -317,6 +336,7 @@ def _inline(pack: dict, where: str, family: str | None, budget: int | None = Non
 
 WHERE_FOLDER = ("Read the reference file for that register and language from the table under Registers, in full, before writing. Then, if you can run "
                 "scripts, run `python scripts/voice.py examples --register <register> --lang <language> --situation \"<the message being answered>\"` "
+                "(for email, add `--recipient <address>` to get the greeting and sign-off the author uses with that person) "
                 "and weigh the messages it prints most: they are the author's real messages closest to this one.")
 WHERE_INLINE = "Find the section for that register and language under Registers below and read it in full before writing."
 INSTALL_GROK = (
@@ -385,7 +405,7 @@ def _messages(pack: dict) -> dict:
     for reg in pack["registers"]:
         kind, msgs = SHORT.get(reg["register"], reg["register"]).lower(), []
         for e in reg["examples"][:n]:
-            ask = f"Reply to this {kind}:\n\n{e['reply_to'].strip()}" if e.get("reply_to") else f"Write a {kind}."
+            ask = f"Reply to this {kind}:\n\n{e['reply_to'].strip()}" if e.get("reply_to") else f"Write {'an' if kind[:1] in 'aeiou' else 'a'} {kind}."
             msgs += [{"role": "user", "content": ask}, {"role": "assistant", "content": e["text"].strip()}]
         out[f"{reg['register']}.{reg['lang']}"] = msgs
     return out
@@ -404,6 +424,21 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from vf import check as checker, retrieve  # noqa: E402
+from vf.records import hash_id  # noqa: E402
+
+
+def recipient_note(recipients, recipient):
+    addr = (recipient or "").strip().lower()
+    if not addr or not recipients:
+        return ""
+    form = lambda f: 'opens with "%s" and closes with "%s"' % (f["opener"], f["signoff"])
+    hit = recipients.get("people", {}).get(hash_id(addr))
+    if hit:
+        return "To this recipient (%d earlier messages) the author %s. Use those forms." % (hit["n"], form(hit))
+    kind = recipients.get("kinds", {}).get(addr.split("@")[-1])
+    if kind:
+        return "To addresses at %s (%d earlier messages) the author %s. Use those forms." % (addr.split("@")[-1], kind["n"], form(kind))
+    return ""
 
 
 def group(a):
@@ -427,6 +462,7 @@ def main():
         s.add_argument("--lang", default="en")
         if name == "examples":
             s.add_argument("--situation", default="")
+            s.add_argument("--recipient", default="", help="email address of the person being written to")
             s.add_argument("-k", type=int, default=5)
         elif name == "check":
             s.add_argument("file", help="text file, or - for standard input")
@@ -437,6 +473,9 @@ def main():
     a = p.parse_args()
     if a.cmd == "examples":
         g = group(a)
+        note = recipient_note(g.get("recipients") or {}, a.recipient)
+        if note:
+            print(note + "\\n")
         for i, e in enumerate(retrieve.Bank(g["examples"]).nearest(a.situation, a.k), 1):
             ctx = ("In reply to:\\n" + e["reply_to"].strip() + "\\n\\n") if e.get("reply_to") else ""
             print(f"--- {i} ---\\n{ctx}The author wrote:\\n{e['text'].strip()}\\n")
@@ -474,7 +513,7 @@ def _scripts(pack: dict) -> dict[str, str]:
                                                        for k, v in data.items()}, ensure_ascii=False, indent=1) + "\n"
     files["scripts/data/pack.json"] = json.dumps({"name": pack["name"], "owner": pack["owner"]}, ensure_ascii=False) + "\n"
     for reg in pack["registers"]:
-        files[f"scripts/data/{reg['register']}.{reg['lang']}.json"] = json.dumps({"stats": reg["stats"], "examples": reg["examples"]}, ensure_ascii=False) + "\n"
+        files[f"scripts/data/{reg['register']}.{reg['lang']}.json"] = json.dumps({"stats": reg["stats"], "examples": reg["examples"], "recipients": reg.get("recipients", {})}, ensure_ascii=False) + "\n"
     return files
 
 
@@ -499,7 +538,7 @@ def render(pack: dict) -> dict[str, dict[str, str]]:
         "chatgpt": {"custom-instructions.md": card(pack), "project-instructions.md": project, f"knowledge/{name}.md": full, "INSTALL.md": INSTALL_CHATGPT},
         "card": {"card.md": card(pack)},
         "instructions": {k: instruction_block(pack) for k in ("AGENTS.md", "CLAUDE.md", "GEMINI.md", "copilot-instructions.md")}
-        | {"cursor-rule.mdc": f"---\ndescription: Write as {pack['owner']}\nalwaysApply: true\n---\n\n" + instruction_block(pack)},
+        | {"cursor-rule.mdc": "---\ndescription: " + json.dumps("Write as " + pack["owner"], ensure_ascii=False) + "\nalwaysApply: true\n---\n\n" + instruction_block(pack)},
         "api": {"system.md": system, "messages.json": json.dumps(_messages(pack), ensure_ascii=False, indent=1) + "\n"},
     }
 

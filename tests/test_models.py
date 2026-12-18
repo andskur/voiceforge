@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.make_fixtures import build
-from voiceforge import cli, compile as compiler, llm, pipeline
+from voiceforge import cli, compile as compiler, llm
 from voiceforge.style import Scorer
 
 STUB = Path(__file__).with_name("stub_model.py")
