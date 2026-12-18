@@ -12,3 +12,5 @@ __pycache__/
 /tests/tmp/
 /out-portable/
 /lenses/
+/build/
+/dist/
