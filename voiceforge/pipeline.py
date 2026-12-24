@@ -132,12 +132,12 @@ def _example(r: Record) -> dict:
     return {"id": r.id, "date": r.ts[:7], "source": r.source, "words": r.words, "reply_to": r.reply_to, "text": r.text}
 
 
-def _forms(recs: list[Record]) -> tuple[str, str]:
+def _forms(recs: list[Record], learned: dict | None = None) -> tuple[str, str]:
     top = lambda values: Counter(values).most_common(1)[0][0]
-    return top([profile.opener(r.text) for r in recs]), top([profile.signoff(r.text).split(" / ")[0] for r in recs])
+    return top([profile.opener(r.text, learned) for r in recs]), top([profile.signoff(r.text, learned).split(" / ")[0] for r in recs])
 
 
-def recipients(recs: list[Record], min_messages: int = 3) -> dict:
+def recipients(recs: list[Record], min_messages: int = 3, learned: dict | None = None) -> dict:
     """Greeting and sign-off per recipient and per kind of recipient, where the author wrote to them often enough.
     Recipients stay hashed. A host that knows the address can look the hash up; nothing here names anyone."""
     by_to, by_kind = defaultdict(list), defaultdict(list)
@@ -146,10 +146,10 @@ def recipients(recs: list[Record], min_messages: int = 3) -> dict:
             by_to[r.to].append(r)
         if r.to_kind:
             by_kind[r.to_kind].append(r)
-    usual = _forms(recs) if recs else ("", "")
-    people = {h: {"n": len(v), "opener": _forms(v)[0], "signoff": _forms(v)[1]} for h, v in by_to.items() if len(v) >= min_messages}
-    kinds = {k: {"n": len(v), "opener": _forms(v)[0], "signoff": _forms(v)[1]} for k, v in by_kind.items()
-             if len(v) >= max(5, min_messages) and _forms(v) != usual}
+    usual = _forms(recs, learned) if recs else ("", "")
+    people = {h: {"n": len(v), "opener": _forms(v, learned)[0], "signoff": _forms(v, learned)[1]} for h, v in by_to.items() if len(v) >= min_messages}
+    kinds = {k: {"n": len(v), "opener": _forms(v, learned)[0], "signoff": _forms(v, learned)[1]} for k, v in by_kind.items()
+             if len(v) >= max(5, min_messages) and _forms(v, learned) != usual}
     return {"usual": {"opener": usual[0], "signoff": usual[1]}, "people": people, "kinds": kinds}
 
 
@@ -174,7 +174,7 @@ def build_pack(records: list[Record], cfg: dict, out_dir) -> dict:
         (d / "profile.md").write_text(profile.render(st, reg) + "\n", encoding="utf-8")
         write_jsonl(d / "examples.jsonl", [_example(r) for r in bank])
         write_jsonl(d / "heldout.jsonl", [_example(r) for r in held])
-        (d / "recipients.json").write_text(json.dumps(recipients(rest), ensure_ascii=False, indent=1), encoding="utf-8")
+        (d / "recipients.json").write_text(json.dumps(recipients(rest, learned=st.get("learned")), ensure_ascii=False, indent=1), encoding="utf-8")
         registers.append({"register": reg, "lang": lang, "records": len(rest), "bank": len(bank), "heldout": len(held)})
     aside = Counter(f for r in records if not kept(r) for f in (r.flags or ["manual"]))
     manifest = {

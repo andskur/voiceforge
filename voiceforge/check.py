@@ -1,6 +1,8 @@
 """Check a draft against the person's measured baseline. Reports, never rewrites."""
 from __future__ import annotations
 
+import re
+
 from . import markers, profile
 from .records import detect_lang, wc
 
@@ -19,7 +21,7 @@ def _longest_run(a: list[str], b: list[str]) -> int:
 
 def check(text: str, st: dict, examples: list[dict] | None = None) -> dict:
     lang, hard, soft = st["lang"], [], []
-    m, target, base = profile.text_metrics(text), profile.length_target(st), st.get("marker_rates", {})
+    m, target, base = profile.text_metrics(text, st.get("learned")), profile.length_target(st), st.get("marker_rates", {})
     for mid in markers.hits(text, lang, "ai", filter_only=True):
         if base.get(mid, 0) == 0:
             hard.append(f"AI marker absent from the author's own writing: {mid} ({markers.by_id(mid)['note']})")
@@ -37,8 +39,11 @@ def check(text: str, st: dict, examples: list[dict] | None = None) -> dict:
         for mid in ("participial_tail", "nominalization", "worth_noting", "stock_closer"):
             if mid in draft_rates and draft_rates[mid] > 2 * base.get(mid, 0) + 15:
                 soft.append(f"{mid}: {draft_rates[mid]} per 1,000 words against the author's {base.get(mid, 0)}")
+    for name in st.get("never_typed", []):
+        if re.search(profile.HABITS[name], text):
+            soft.append(f"{name}: the author never types one in this register")
     if st["n"] >= 15:
-        if m["opener"] not in {o["form"] for o in st["openers"]}:
+        if m["opener"].lower() not in {o["form"].lower() for o in st["openers"]}:
             soft.append(f"greeting {m['opener']!r} is not a form the author uses")
         mine = {o["form"].split(" / ")[0].lower() for o in st["signoffs"]}
         if m["signoff"].split(" / ")[0].lower() not in mine:

@@ -31,6 +31,9 @@ def _rows(path: Path) -> list[dict]:
     return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()] if path.exists() else []
 
 
+NOTES: list[str] = []      # things the person compiling should know, printed by the command line
+
+
 def load_pack(pack_dir) -> dict:
     root = Path(pack_dir)
     if not (root / "manifest.json").exists():
@@ -315,11 +318,25 @@ def _inline(pack: dict, where: str, family: str | None, budget: int | None = Non
     settings = pack.get("settings", {})
     limit, pairs = max(1, int(settings.get("inline_examples", 10))), int(settings.get("inline_contrast", 2))
     budget, core, glossary = int(budget or settings.get("inline_budget", 30000)), _core(pack, where), _glossary(pack)
-    regs = pack["registers"]
+    regs, left_out = list(pack["registers"]), []
+    fixed = overhead + len(core) + 1 + len(glossary) + len("# Registers\n\n")
+    size = lambda rs: fixed + sum(len(_register_block(r, 1, family, 0, compact=True)) + 2 for r in rs)
+    while len(regs) > 1 and size(regs) + (120 if left_out else 0) > budget:
+        # Too many registers for the budget even at one example each: the smallest register goes, and the file says so.
+        smallest = min(regs, key=lambda r: r.get("stats", {}).get("n", 0))
+        regs.remove(smallest)
+        left_out.append(f"{smallest['register']}.{smallest['lang']}")
+    tail = ""
+    if left_out:
+        tail = "\nRegisters left out of this file to fit its size limit: " + ", ".join(sorted(left_out)) + ". For those, write the way the closest register above does.\n"
+        note = f"{len(left_out)} of {len(pack['registers'])} registers do not fit a single file of {budget:,} characters and were left out: {', '.join(sorted(left_out))}. Raise inline_budget in voiceforge.toml and pack again, or use the skill folder, which holds them all"
+        if note not in NOTES:
+            NOTES.append(note)
+    fixed += len(tail)
     alloc = [[1, 0] for _ in regs]
     block = lambda i: _register_block(regs[i], alloc[i][0], family, alloc[i][1], compact=True)
     blocks = [block(i) for i in range(len(regs))]
-    total = overhead + len(core) + 1 + len(glossary) + len("# Registers\n\n") + sum(len(x) + 2 for x in blocks)
+    total = fixed + sum(len(x) + 2 for x in blocks)
     steps = [(1, 1)] + [(0, n) for n in range(2, min(4, limit) + 1)] + [(1, k) for k in range(2, pairs + 1)] + [(0, n) for n in range(5, limit + 1)]
     for dim, value in steps if pairs > 0 else [s for s in steps if s[0] == 0]:
         for i in range(len(regs)):
@@ -331,7 +348,7 @@ def _inline(pack: dict, where: str, family: str | None, budget: int | None = Non
                 total, blocks[i] = total - len(blocks[i]) + len(new), new
             else:
                 alloc[i][dim] = value - 1
-    return core + "\n" + glossary + "# Registers\n\n" + "\n\n".join(blocks) + "\n"
+    return core + "\n" + glossary + "# Registers\n\n" + "\n\n".join(blocks) + "\n" + tail
 
 
 WHERE_FOLDER = ("Read the reference file for that register and language from the table under Registers, in full, before writing. Then, if you can run "

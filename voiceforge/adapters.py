@@ -13,6 +13,7 @@ import mailbox
 import re
 import subprocess
 import zipfile
+from collections import Counter
 from datetime import datetime, timezone
 from email.header import decode_header, make_header
 from email.utils import getaddresses, parsedate_to_datetime
@@ -23,6 +24,16 @@ from . import clean
 from .records import Record, hash_id, wc
 
 EXCERPT = 300
+NOTES: list[str] = []      # hints for the person running ingest: whose text was seen but not read, and why
+
+
+def _note(text: str) -> None:
+    if text not in NOTES:
+        NOTES.append(text)
+
+
+def _top(counter, n=3) -> str:
+    return ", ".join(f"{k} ({v})" for k, v in counter.most_common(n))
 
 
 def _excerpt(text: str) -> str:
@@ -42,7 +53,9 @@ def _header(msg, name: str) -> str:
 
 
 def _body(msg) -> str:
+    """The plain-text part with its hard wrapping undone, or the HTML part as text when there is no plain one."""
     plain = rich = None
+    flowed = False
     for part in (msg.walk() if msg.is_multipart() else [msg]):
         if part.get_content_maintype() == "multipart" or part.get_filename():
             continue
@@ -55,23 +68,28 @@ def _body(msg) -> str:
         except Exception:
             continue
         if ctype == "text/plain" and plain is None:
-            plain = text
+            plain, flowed = text, str(part.get_param("format") or "").lower() == "flowed"
         elif ctype == "text/html" and rich is None:
             rich = text
-    return plain if plain and plain.strip() else (rich or "")
+    if plain and plain.strip():
+        return clean.unwrap(plain, flowed)
+    return clean.html_to_text(rich) if rich else ""
 
 
 def gmail_mbox(path, own_emails: list[str]) -> Iterator[Record]:
     """Sent mail from a Google Takeout mbox. A message counts as sent when it carries the
     Sent label or its From address is one of `own_emails`."""
     own = {e.lower() for e in own_emails}
+    seen, n = Counter(), 0
     for msg in mailbox.mbox(str(path), create=False):
         sender = [a.lower() for _, a in getaddresses([_header(msg, "From")])]
         labels = _header(msg, "X-Gmail-Labels")
-        if not (any(a in own for a in sender) or re.search(r"(^|,)\s*Sent\s*(,|$)", labels)):
+        if not (any(a in own for a in sender) or clean.SENT_LABEL.search(labels)):
+            seen.update(sender[:1])
             continue
-        if re.search(r"(^|,)\s*(Chat|Drafts?)\s*(,|$)", labels):
+        if clean.SKIP_LABEL.search(labels):
             continue
+        n += 1
         subject = _header(msg, "Subject").strip()
         raw = re.sub(r"(?m)^>(>*From )", r"\1", _body(msg))      # undo the mbox escaping of lines that start with "From "
         if clean.CAL.match(subject) or clean.AUTO.search(raw[:600]):
@@ -93,6 +111,8 @@ def gmail_mbox(path, own_emails: list[str]) -> Iterator[Record]:
             text=text, reply_to=clean.quoted_incoming(rest, EXCERPT), to=hash_id(first) if first else "",
             to_kind=first.split("@")[-1] if first else "", subject=subject[:140],
         )
+    if not n and seen:
+        _note(f"{path}: no message is from an address in own_emails or carries the Sent label. Most mail in it is from: {_top(seen)}")
 
 
 # ---------------------------------------------------------------- assistant chat exports
@@ -119,7 +139,7 @@ def chat_export(path) -> Iterator[Record]:
                 if (m.get("author") or {}).get("role") != "user":
                     continue
                 content = m.get("content") or {}
-                if content.get("content_type") != "text":
+                if content.get("content_type") not in ("text", "multimodal_text"):      # typed text, with or without a picture
                     continue
                 text = "\n".join(p for p in content.get("parts", []) if isinstance(p, str))
                 t = m.get("create_time")
@@ -156,13 +176,29 @@ def _rows(text: str, must_have: str) -> list[dict]:
     """LinkedIn puts free-text notes above the header in some files: skip to the header row."""
     lines = text.splitlines(keepends=True)
     start = next((i for i, ln in enumerate(lines) if must_have.lower() in ln.lower()), 0)
-    rows = csv.DictReader(io.StringIO("".join(lines[start:])))
+    body = "".join(lines[start:])
+    # Comments.csv escapes a quote inside a cell with a backslash, where the other files double it
+    rows = csv.DictReader(io.StringIO(body), escapechar="\\") if '\\"' in body else csv.DictReader(io.StringIO(body))
     return [{(k or "").strip().lower(): (v or "") for k, v in r.items()} for r in rows]
 
 
 def _li_text(s: str) -> str:
     s = re.sub(r"(?i)<br\s*/?>|</p>", "\n", s or "")
     return html.unescape(re.sub(r"<[^>]+>", "", s)).replace("\r\n", "\n").strip()
+
+
+def _li_share(s: str) -> str:
+    """Shares.csv wraps every line of a post in quotes of its own, so a parsed cell has a quote on each side of a line break."""
+    if '"\n' not in s and '\n"' not in s:
+        return s
+    lines = s.replace("\r\n", "\n").split("\n")
+    for i, ln in enumerate(lines):
+        if i > 0 and ln.startswith('"'):
+            ln = ln[1:]
+        if i < len(lines) - 1 and ln.endswith('"'):
+            ln = ln[:-1]
+        lines[i] = ln
+    return "\n".join(lines)
 
 
 def _li_ts(s: str) -> str:
@@ -183,16 +219,21 @@ def linkedin(path, own_names: list[str]) -> Iterator[Record]:
         rows = _rows(files["messages.csv"], "conversation id")
         rows.sort(key=lambda r: (r.get("conversation id", ""), _li_ts(r.get("date", ""))))
         last_other: dict[str, str] = {}
+        seen, n = Counter(), 0
         for r in rows:
             conv, text = r.get("conversation id", ""), _li_text(r.get("content", ""))
-            if not text:
+            if not text or r.get("is message draft", "").strip().lower() in ("yes", "true"):
                 continue
+            seen[r.get("from", "").strip()] += 1
             if r.get("from", "").strip().lower() in own:
+                n += 1
                 ts = _li_ts(r.get("date", ""))
                 yield Record(id=hash_id("li-msg", conv, ts, text[:60]), source="linkedin", register="dm", ts=ts, text=text,
                              reply_to=_excerpt(last_other.get(conv, "")), to=hash_id(conv), to_kind="linkedin")
             else:
                 last_other[conv] = text
+        if not n and seen:
+            _note(f"{path}: no message in messages.csv is from a name in own_names. The names in its FROM column: {_top(seen, 5)}")
     if "comments.csv" in files:
         for r in _rows(files["comments.csv"], "message"):
             text, ts = _li_text(r.get("message", "")), _li_ts(r.get("date", ""))
@@ -201,7 +242,7 @@ def linkedin(path, own_names: list[str]) -> Iterator[Record]:
                              to=hash_id(r.get("link", "")), to_kind="linkedin")
     if "shares.csv" in files:
         for r in _rows(files["shares.csv"], "sharecommentary"):
-            text, ts = _li_text(r.get("sharecommentary", "")), _li_ts(r.get("date", ""))
+            text, ts = _li_text(_li_share(r.get("sharecommentary", ""))), _li_ts(r.get("date", ""))
             if text:
                 yield Record(id=hash_id("li-post", ts, text[:60]), source="linkedin", register="post", ts=ts, text=text,
                              to_kind="linkedin")
@@ -222,6 +263,7 @@ def telegram(path, own_names: list[str]) -> Iterator[Record]:
     own_from = f"user{own_id}" if own_id else None
     own = {n.strip().lower() for n in own_names}
     chats = (data.get("chats") or {}).get("list") if "chats" in data else [data]
+    seen, n = Counter(), 0
     for chat in chats or []:
         chat_id, kind = str(chat.get("id", "")), chat.get("type", "")
         if kind in ("saved_messages", "bot_chat", "public_channel", "private_channel"):
@@ -236,27 +278,35 @@ def telegram(path, own_names: list[str]) -> Iterator[Record]:
             if not mine:
                 if text:
                     last_other = text
+                    seen[(m.get("from") or "").strip() or "(deleted account)"] += 1
                 continue
+            n += 1
             if not text or m.get("forwarded_from") or m.get("via_bot"):
                 continue
             ref = index.get(m.get("reply_to_message_id"))
             reply = ref[1] if ref and ref[0].get("from_id") != m.get("from_id") else last_other
             yield Record(id=hash_id("tg", chat_id, m.get("id")), source="telegram", register="dm", ts=str(m.get("date", ""))[:19],
                          text=text, reply_to=_excerpt(reply), to=hash_id(chat_id), to_kind=kind)
+    if not n and seen:
+        _note(f"{path}: no message is from a name in own_names. The people writing in it: {_top(seen, 5)}")
 
 
 # ---------------------------------------------------------------- X archive
 
-def _x_file(path, names=("tweets.js", "tweet.js")) -> str:
+_X_TWEETS = re.compile(r"^tweets?(-part\d+)?\.js$")
+_X_NOTES = re.compile(r"^note[-_]tweet(-part\d+)?\.js$")
+_X_ACCOUNT = re.compile(r"^account\.js$")
+
+
+def _x_files(path, pattern) -> list[str]:
+    """The text of every file of the archive whose name matches. A large archive splits its posts over tweets.js, tweets-part1.js and so on."""
     p = Path(path)
     if p.is_dir():
-        hit = next((f for n in names for f in p.rglob(n)), None)
-        return hit.read_text(encoding="utf-8", errors="replace") if hit else ""
+        return [f.read_text(encoding="utf-8", errors="replace") for f in sorted(p.rglob("*.js")) if pattern.match(f.name)]
     if p.suffix.lower() == ".zip":
         with zipfile.ZipFile(p) as z:
-            name = next((n for n in z.namelist() if Path(n).name in names), None)
-            return z.read(name).decode("utf-8", "replace") if name else ""
-    return p.read_text(encoding="utf-8", errors="replace") if p.name in names else ""
+            return [z.read(n).decode("utf-8", "replace") for n in sorted(z.namelist()) if pattern.match(Path(n).name)]
+    return [p.read_text(encoding="utf-8", errors="replace")] if pattern.match(p.name) else []
 
 
 def _x_json(raw: str) -> list:
@@ -264,37 +314,48 @@ def _x_json(raw: str) -> list:
     return json.loads(raw[start:]) if start >= 0 else []
 
 
-def _x_notes(path) -> Iterator[Record]:
-    """Long posts live in their own file of the archive (`data/note-tweet.js`)."""
-    for entry in _x_json(_x_file(path, ("note-tweet.js", "note_tweet.js"))):
-        n = entry.get("noteTweet", entry)
-        text = html.unescape(((n.get("core") or {}).get("text") or n.get("text") or "")).strip()
-        if text:
-            yield Record(id=hash_id("x-note", n.get("noteTweetId") or text[:80]), source="x", register="post", ts=str(n.get("createdAt", ""))[:19],
-                         text=text[:8000], to_kind="public")
+def _x_key(text: str) -> str:
+    return " ".join(text.split())[:120].lower()
 
 
 def x_archive(path) -> Iterator[Record]:
-    """Own posts and replies from an X archive (`data/tweets.js`). Reposts are skipped."""
-    yield from _x_notes(path)
-    for entry in _x_json(_x_file(path)):
-        t = entry.get("tweet", entry)
-        full = html.unescape(t.get("full_text") or t.get("text") or "")
-        if not full or full.startswith("RT @") or t.get("retweeted") is True:
-            continue
-        reply = bool(t.get("in_reply_to_status_id_str") or t.get("in_reply_to_status_id") or t.get("in_reply_to_user_id_str"))
-        text = re.sub(r"\s*https://t\.co/\w+", "", full)
-        if reply:
-            text = re.sub(r"^(@\w+\s+)+", "", text)
-        text = text.strip()
-        if not text:
-            continue
-        try:
-            ts = datetime.strptime(t.get("created_at", ""), "%a %b %d %H:%M:%S %z %Y").strftime("%Y-%m-%dT%H:%M:%S")
-        except ValueError:
-            ts = str(t.get("created_at", ""))[:19]
-        yield Record(id=hash_id("x", t.get("id_str") or t.get("id") or text[:80]), source="x", register="xreply" if reply else "xpost", ts=ts,
-                     text=text, to=hash_id(t.get("in_reply_to_screen_name", "")) if reply else "", to_kind="reply" if reply else "public")
+    """Own posts and replies from an X archive. Reposts are skipped. A reply to yourself is part of a thread and counts as a post.
+    Long posts live in `data/note-tweet.js`; the shortened copy of each in `data/tweets.js` is skipped."""
+    own_ids = {str((e.get("account") or e).get("accountId", "")) for raw in _x_files(path, _X_ACCOUNT) for e in _x_json(raw)} - {""}
+    long_starts = []
+    for raw in _x_files(path, _X_NOTES):
+        for entry in _x_json(raw):
+            n = entry.get("noteTweet", entry)
+            text = html.unescape(((n.get("core") or {}).get("text") or n.get("text") or "")).strip()
+            if text:
+                long_starts.append(_x_key(text))
+                yield Record(id=hash_id("x-note", n.get("noteTweetId") or text[:80]), source="x", register="post", ts=str(n.get("createdAt", ""))[:19],
+                             text=text[:8000], to_kind="public")
+    if Path(path).is_file() and Path(path).suffix.lower() == ".js" and not _X_TWEETS.match(Path(path).name) and not _X_NOTES.match(Path(path).name):
+        _note(f"{path}: not a file of an X archive that holds posts. Pass the zip, the unpacked folder, or data/tweets.js")
+    for raw in _x_files(path, _X_TWEETS):
+        for entry in _x_json(raw):
+            t = entry.get("tweet", entry)
+            full = html.unescape(t.get("full_text") or t.get("text") or "")
+            if not full or full.startswith("RT @") or t.get("retweeted") is True:
+                continue
+            to_user = str(t.get("in_reply_to_user_id_str") or t.get("in_reply_to_user_id") or "")
+            reply = bool(t.get("in_reply_to_status_id_str") or t.get("in_reply_to_status_id") or to_user) and to_user not in own_ids
+            text = re.sub(r"\s*https://t\.co/\w+", "", full)
+            if reply:
+                text = re.sub(r"^(@\w+\s+)+", "", text)
+            text = text.strip()
+            if not text:
+                continue
+            cut = _x_key(text.rstrip("…. "))
+            if len(cut) > 60 and any(s.startswith(cut[:100]) for s in long_starts):
+                continue
+            try:
+                ts = datetime.strptime(t.get("created_at", ""), "%a %b %d %H:%M:%S %z %Y").strftime("%Y-%m-%dT%H:%M:%S")
+            except ValueError:
+                ts = str(t.get("created_at", ""))[:19]
+            yield Record(id=hash_id("x", t.get("id_str") or t.get("id") or text[:80]), source="x", register="xreply" if reply else "xpost", ts=ts,
+                         text=text, to=hash_id(t.get("in_reply_to_screen_name", "")) if reply else "", to_kind="reply" if reply else "public")
 
 
 # ---------------------------------------------------------------- GitHub history
@@ -310,9 +371,14 @@ def _git_commits(repo: Path, own_emails: list[str], own_names: list[str]) -> Ite
     if res.returncode != 0:
         raise SystemExit(f"git log failed in {repo}: {res.stderr.strip()[:200]}")
     emails, names = {e.lower() for e in own_emails}, {n.lower() for n in own_names}
+    others = Counter()
     for chunk in res.stdout.split("\x1e"):
         parts = chunk.strip("\n").split("\x1f")
-        if len(parts) < 5 or (parts[2].lower() not in emails and parts[3].lower() not in names):
+        if len(parts) < 5:
+            continue
+        if parts[2].lower() not in emails and parts[3].lower() not in names:
+            if "[bot]" not in parts[3]:
+                others[f"{parts[3]} <{parts[2]}>"] += 1
             continue
         sha, ts, body = parts[0], parts[1][:19], parts[4]
         text = re.sub(r"\n{3,}", "\n\n", _TRAILER.sub("", body)).strip()
@@ -320,6 +386,9 @@ def _git_commits(repo: Path, own_emails: list[str], own_names: list[str]) -> Ite
             continue
         yield Record(id=hash_id("git", sha), source="github", register="dev", ts=ts, text=text[:4000], to=hash_id(repo.resolve().name),
                      to_kind="commit", subject=text.split("\n")[0][:120], flags=["ai:coauthored"] if _AI_AUTHOR.search(body) else [])
+    if others:
+        _note(f"{repo}: commits by other authors were not read: {_top(others)}. If one of these is you (GitHub's web editor commits under "
+              "a users.noreply.github.com address), add the address to own_emails or the name to own_names and run ingest again")
 
 
 def _gh_items(path: Path) -> Iterator[Record]:

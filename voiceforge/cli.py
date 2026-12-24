@@ -43,6 +43,8 @@ def _ingest(a) -> int:
     records = pipeline.annotate(list(existing.values()), cfg)
     write_jsonl(a.records, records)
     print("\n".join(sources))
+    for note in adapters.NOTES:
+        print("note:", note)
     print(f"{added} new records, {len(records)} in {a.records}\n\n{pipeline.summary(records)}")
     return 0
 
@@ -76,6 +78,8 @@ def _compile(a) -> int:
     out = a.out or ("out-portable" if a.portable else "out")
     for target, paths in compiler.compile_pack(a.pack, out, a.portable).items():
         print(f"{target}: " + ", ".join(paths))
+    for note in compiler.NOTES:
+        print("note:", note)
     if a.portable:
         print("portable build: names, numbers, addresses and other people's text are scrubbed by rule. Read it before sharing.")
     return 0
