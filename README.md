@@ -657,7 +657,7 @@ voiceforge markers                     # list and validate the base in use
 voiceforge markers --file other.json   # validate another file
 ```
 
-The base is one self-contained JSON file with its own version, documented in [docs/MARKERS.md](docs/MARKERS.md). It also lives in its own repository, `andskur/ai-human-markers`. To use a checkout of that repository in place of the bundled copy, set `markers_path` in `voiceforge.toml` or the `VOICEFORGE_MARKERS` environment variable.
+The base is one self-contained JSON file with its own version, documented in [docs/MARKERS.md](docs/MARKERS.md). To use another copy of the file in place of the bundled one, set `markers_path` in `voiceforge.toml` or the `VOICEFORGE_MARKERS` environment variable.
 
 # What is tested and what is not
 
@@ -678,7 +678,7 @@ Not done:
 - **The model steps were exercised in manual mode only**, with an assistant answering the job files. That tests the plumbing and the parsers. The numbers such a run prints say nothing about Grok, Claude or any other model.
 - **The install steps for a Grok Bot and for ChatGPT are written from the vendors' documentation** and have not been tried on a real account.
 - **The hosted reply desk app is still paused.** That is the browser app with a Gmail connector, stopped at the spec stage. The local desk above is its engine.
-- **The marker base is not public.** It has its own repository, `andskur/ai-human-markers`, with the JSON file, the format, a changelog and a standalone validator. It stays private until you decide to open it. This repository carries a copy of the same file and can read another one through `markers_path`. The two copies are kept in step by hand.
+- **The marker base has no public repository of its own yet.** This repository carries the full JSON file and can read another one through `markers_path`.
 
 # Limits
 

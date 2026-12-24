@@ -10,6 +10,7 @@ import zipfile
 from pathlib import Path
 
 from . import adapters, check as checker, compile as compiler, contrast as contraster, desk as desker, evaluate, learn as learner, lens as lenses, llm, markers, mcp, moves as mover, pipeline, workspace
+from . import __version__
 from .records import hash_id, read_jsonl, write_jsonl
 
 
@@ -340,6 +341,7 @@ def _check(a) -> int:
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="voiceforge", description=__doc__)
+    p.add_argument("--version", action="version", version=f"voiceforge {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     s = sub.add_parser("ingest", help="read exports into the private corpus")

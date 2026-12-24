@@ -2,6 +2,8 @@
 
 ## 0.5.0
 
+- `voiceforge --version` prints the version.
+
 Three simulated users, each with exports in the vendors' real layouts, ran the whole tool from the README. This release is what they found. [docs/E2E.md](docs/E2E.md) has the record.
 
 Readers
