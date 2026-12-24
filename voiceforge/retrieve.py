@@ -47,3 +47,33 @@ class Bank:
             picked.append(i)
         rest = [i for _, i in scored if i not in picked]
         return [self.examples[i] for i in (picked + rest)[:k]]
+
+
+def recipient_note(recipients: dict, recipient: str) -> str:
+    """One line on how the author writes to this recipient, or an empty string. `recipient` is an email address,
+    bare or as `Name <address>`. The line gives counts, so thin evidence reads as thin."""
+    import hashlib
+    import re
+    found = re.search(r"[\w.+-]+@[\w-]+\.[\w.-]+", recipient or "")
+    addr = found.group(0).lower() if found else ""
+    if not addr or not recipients:
+        return ""
+
+    def form(f: dict) -> str:
+        n = f.get("n", 0)
+        o = "with no greeting" if f["opener"].startswith("(") else f'with "{f["opener"]}"'
+        s = "with no sign-off" if f["signoff"].startswith("(") else f'with "{f["signoff"]}" (a slash is a line break)'
+        return f"most often opens {o} ({f.get('opener_n', n)} of {n}) and closes {s} ({f.get('signoff_n', n)} of {n})"
+
+    def advice(f: dict) -> str:
+        n = max(1, f.get("n", 1))
+        settled = min(f.get("opener_n", n), f.get("signoff_n", n)) * 2 >= n
+        return "Prefer those forms unless the message calls for another." if settled else "No form is settled with them, so go by the register's usual forms and the message itself."
+
+    hit = recipients.get("people", {}).get(hashlib.sha1(addr.encode("utf-8")).hexdigest()[:12])
+    if hit:
+        return f"To this recipient ({hit['n']} earlier messages) the author {form(hit)}. {advice(hit)}"
+    kind = recipients.get("kinds", {}).get(addr.split("@")[-1])
+    if kind:
+        return f"To people at {addr.split('@')[-1]} ({kind['n']} earlier messages) the author {form(kind)}. {advice(kind)}"
+    return ""

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import imaplib
 import json
 import sys
 import tomllib
@@ -9,13 +10,18 @@ import zipfile
 from pathlib import Path
 
 from . import adapters, check as checker, compile as compiler, contrast as contraster, desk as desker, evaluate, learn as learner, lens as lenses, llm, markers, mcp, moves as mover, pipeline, workspace
-from .records import read_jsonl, write_jsonl
+from . import __version__
+from .records import hash_id, read_jsonl, write_jsonl
 
 
 def _ingest(a) -> int:
-    cfg = pipeline.load_config(a.config)
+    cfg = pipeline.load_config(a.config, required=True)
     existing = {r.id: r for r in read_jsonl(a.records)}
-    new, sources = [], []
+    new, sources, gone = [], [], 0
+    if not any((a.gmail, a.chats, a.linkedin, a.telegram, a.x, a.github, a.text)):
+        print("nothing to read: give at least one source, for example --gmail exports/Sent.mbox (see voiceforge ingest --help)", file=sys.stderr)
+        return 2
+    placeholder = "you@example.com" in cfg["own_emails"] or "Your Name" in cfg["own_names"]
     for flag, items, read in (("--gmail", a.gmail, lambda p: adapters.gmail_mbox(p, cfg["own_emails"])), ("--chats", a.chats, adapters.chat_export),
                               ("--linkedin", a.linkedin, lambda p: adapters.linkedin(p, cfg["own_names"])), ("--telegram", a.telegram, lambda p: adapters.telegram(p, cfg["own_names"])),
                               ("--x", a.x, adapters.x_archive), ("--github", a.github, lambda p: adapters.github(p, cfg["own_emails"], cfg["own_names"])),
@@ -31,7 +37,15 @@ def _ingest(a) -> int:
                 raise SystemExit(f"{flag} {target}: not valid JSON ({e.msg}, line {e.lineno})") from None
             except zipfile.BadZipFile:
                 raise SystemExit(f"{flag} {target}: not a zip file") from None
-            sources.append(f"{target}: {len(got)} records read" + ("" if got else ". Nothing in it was recognised as yours: check the file and the names and addresses in the config"))
+            sources.append(f"{target}: {len(got)} records read" + ("" if got else ". Nothing in it was recognised as yours: check that it is the right kind of file for "
+                                                                    f"{flag}, and the names and addresses in {a.config}"))
+            origin = hash_id(flag, str(Path(target).resolve()))
+            ids = {r.id for r in got}
+            for r in got:
+                r.origin = origin
+            for rid in [rid for rid, r in existing.items() if r.origin == origin and rid not in ids]:
+                del existing[rid]            # the same file no longer gives this record, for example after the config was corrected
+                gone += 1
             new += got
     added = 0
     for r in new:
@@ -43,15 +57,27 @@ def _ingest(a) -> int:
     records = pipeline.annotate(list(existing.values()), cfg)
     write_jsonl(a.records, records)
     print("\n".join(sources))
+    for note in adapters.NOTES:
+        print("note:", note)
+    if gone:
+        print(f"note: {gone} records from an earlier ingest of the same files are no longer read and were removed")
+    if placeholder:
+        print(f"note: {a.config} still has the placeholder address or name (you@example.com, Your Name). Fill in own_emails and own_names "
+              "and run ingest again, or text of yours is missed and mail you sent to yourself is kept.")
     print(f"{added} new records, {len(records)} in {a.records}\n\n{pipeline.summary(records)}")
     return 0
 
 
 def _review(a) -> int:
-    cfg = pipeline.load_config(a.config)
+    cfg = pipeline.load_config(a.config, required=True)
     records = read_jsonl(a.records)
+    if not records:
+        print(f"no records in {a.records} yet: run ingest first", file=sys.stderr)
+        return 1
     if a.apply:
         print(f"{pipeline.apply_review(records, a.apply)} overrides applied from {a.apply}")
+        if pipeline.IGNORED:
+            print(f"{len(pipeline.IGNORED)} values in the keep column were not understood and were ignored (use y or n): " + "; ".join(pipeline.IGNORED[:5]))
     records = pipeline.annotate(records, cfg)
     write_jsonl(a.records, records)
     pipeline.write_review(records, a.out)
@@ -60,7 +86,10 @@ def _review(a) -> int:
 
 
 def _pack(a) -> int:
-    cfg = pipeline.load_config(a.config)
+    cfg = pipeline.load_config(a.config, required=True)
+    if not read_jsonl(a.records):
+        print(f"no records in {a.records} yet: run ingest first", file=sys.stderr)
+        return 1
     out = a.out or f"packs/{cfg['pack']['name']}"
     manifest = pipeline.build_pack(pipeline.annotate(read_jsonl(a.records), cfg), cfg, out)
     if not manifest["registers"]:
@@ -68,14 +97,20 @@ def _pack(a) -> int:
         return 1
     print(f"pack written to {out}")
     for r in manifest["registers"]:
-        print(f"  {r['register']}.{r['lang']}: {r['records']} records, {r['bank']} in the bank, {r['heldout']} held out")
+        print(f"  {r['register']}.{r['lang']}: {r['records'] + r['heldout']} kept records. {r['heldout']} held out for evaluation, {r['records']} measured, {r['bank']} of those in the example bank")
+    for r in manifest.get("skipped", []):
+        print(f"  {r['register']}.{r['lang']}: left out, {r['records']} kept records is under min_records = {cfg['pack']['min_records']}")
+    print("the example bank holds up to bank_size messages and skips ones that are nearly the same as one already in it")
     return 0
 
 
 def _compile(a) -> int:
     out = a.out or ("out-portable" if a.portable else "out")
-    for target, paths in compiler.compile_pack(a.pack, out, a.portable).items():
+    rules = pipeline.load_config(a.config).get("rules") if Path(a.config).exists() else None      # house rules apply as they are now, with no new pack
+    for target, paths in compiler.compile_pack(a.pack, out, a.portable, rules).items():
         print(f"{target}: " + ", ".join(paths))
+    for note in compiler.NOTES:
+        print("note:", note)
     if a.portable:
         print("portable build: names, numbers, addresses and other people's text are scrubbed by rule. Read it before sharing.")
     return 0
@@ -86,6 +121,9 @@ def _install(a) -> int:
         print(f"instruction block {compiler.install_block(a.pack, a.instructions)} in {a.instructions}")
     for host in a.host or []:
         print(f"{host}: {compiler.install(a.pack, host, a.project, a.portable)}")
+    if a.project and a.host and not a.portable:
+        print(f"note: the skill folder holds your real messages and what other people wrote to you. It is now inside {a.project}: "
+              "keep it out of version control (add it to .gitignore), or install with --portable.")
     if not a.instructions and not a.host:
         print("nothing to do: give --host and/or --instructions", file=sys.stderr)
         return 2
@@ -111,7 +149,8 @@ def _moves(a) -> int:
 def _learn(a) -> int:
     cfg = pipeline.load_config(a.config)
     pack = compiler.load_pack(a.pack)
-    inboxes = a.inbox or [learner.inbox_path(pack["name"])]
+    inboxes = a.inbox or learner.inbox_paths(pack["name"])
+    print("inbox read: " + ", ".join(f"{p} ({'found' if Path(p).exists() else 'no such file'})" for p in inboxes))
     explain = None
     if a.model:
         m = llm.model(cfg, a.model)
@@ -119,7 +158,11 @@ def _learn(a) -> int:
             t = {"default": e["draft"], "real": e["final"], "default_words": len(e["draft"].split()), "real_words": len(e["final"].split()), "default_markers": []}
             return llm.call(m, "", contraster.explain_prompt(t, e["register"]).replace("DEFAULT was written by an AI assistant from a brief", "DEFAULT is an earlier draft"))
     res = learner.learn(a.pack, inboxes, explain)
-    print(f"{res['new']} new pairs, {res['total']} in {a.pack}/edits.jsonl" + (f" ({res['bad_lines']} inbox lines were not valid JSON and were skipped)" if res["bad_lines"] else ""))
+    print(f"{res['new']} new pairs, {res['total']} in {a.pack}/edits.jsonl")
+    if res["bad_lines"]:
+        print(f"{res['bad_lines']} inbox lines are not a JSON object and were skipped. Fix or delete them:")
+        for b in res["bad"][:10]:
+            print("  " + b)
     for group, g in res["groups"].items():
         print(f"  {group}: {g['pairs']} pairs, {g['changed']} changed, median edit share {g['edit_share']}, {len(g['rules'])} rules")
     for group, n in res["skipped"].items():
@@ -138,7 +181,12 @@ def _desk(a) -> int:
             print(f"no [desk.mailboxes.{name}] in the config (defined: {', '.join(sorted(boxes)) or 'none'})", file=sys.stderr)
             return 2
         chosen.append(dict(boxes[name], name=name, own_emails=cfg.get("own_emails", [])))
-        got = desker.fetch(chosen[-1], a.limit)
+        try:
+            got = desker.fetch(chosen[-1], a.limit)
+        except (OSError, imaplib.IMAP4.error) as e:
+            print(f"mailbox {name}: cannot read {boxes[name].get('host', 'imap.gmail.com')} as {boxes[name].get('user', '?')}: {e}. "
+                  "Check the host, the address and the app password.", file=sys.stderr)
+            return 1
         print(f"{name}: {len(got)} messages waiting")
         items += got
     if not items:
@@ -152,11 +200,15 @@ def _desk(a) -> int:
     except RuntimeError as e:
         print(e, file=sys.stderr)
         return 1
-    print(f"{res['drafts']} drafts, {res['questions']} need you first, {res['flagged']} still flagged by the check, {res['skipped']} skipped")
+    print(f"drafts: {res['drafts']}, waiting for your answer first: {res['questions']}, still flagged by the check: {res['flagged']}, skipped: {res['skipped']}")
     print(f"open {res['path']}/index.html")
     if a.save_drafts:
         for box in chosen:
-            print(f"{box['name']}: {desker.save_drafts(box, res['results'])} drafts saved to the Drafts folder. Nothing was sent.")
+            try:
+                print(f"{box['name']}: {desker.save_drafts(box, res['results'])} drafts saved to the Drafts folder. Nothing was sent.")
+            except (OSError, imaplib.IMAP4.error) as e:
+                print(f"mailbox {box['name']}: the drafts could not be saved: {e}. They are still on the page.", file=sys.stderr)
+                return 1
     return 0
 
 
@@ -202,7 +254,11 @@ def _markers(a) -> int:
     else:
         pipeline.load_config(a.config)
     try:
-        data, problems = markers.load(), markers.validate()
+        data = markers.load()
+        if not isinstance(data, dict) or not isinstance(data.get("markers"), list):
+            print("not a marker base: the file needs a top-level \"markers\" list (see docs/MARKERS.md)", file=sys.stderr)
+            return 1
+        problems = markers.validate()
         print(f"marker base {data.get('version')}, updated {data.get('updated')}: {len(data['markers'])} markers, {len(data.get('dropped', []))} dropped")
         for m in data["markers"]:
             print(f"  {m.get('kind', '?'):<5} {m.get('level', '?'):<10} {m.get('lang', '?'):<3} {m.get('evidence', '?'):<12} {'filter' if m.get('filter') else '      '} {m.get('id', '?')}")
@@ -275,7 +331,7 @@ def _check(a) -> int:
     pack = compiler.load_pack(a.pack)
     reg = next((r for r in pack["registers"] if r["register"] == a.register and r["lang"] == a.lang), None)
     if not reg:
-        print(f"the pack has no {a.register}.{a.lang} register", file=sys.stderr)
+        print(f"the pack has no {a.register}.{a.lang} register. It has: " + ", ".join(f"{r['register']}.{r['lang']}" for r in pack["registers"]), file=sys.stderr)
         return 2
     text = sys.stdin.read() if a.file == "-" else Path(a.file).read_text(encoding="utf-8")
     result = checker.check(text, reg["stats"], reg["examples"])
@@ -285,6 +341,7 @@ def _check(a) -> int:
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="voiceforge", description=__doc__)
+    p.add_argument("--version", action="version", version=f"voiceforge {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     s = sub.add_parser("ingest", help="read exports into the private corpus")
@@ -313,6 +370,7 @@ def main(argv=None) -> int:
     s.set_defaults(fn=_pack)
 
     s = sub.add_parser("compile", help="compile a pack into skills")
+    s.add_argument("--config", default="voiceforge.toml", help="house rules are read from it when it exists")
     s.add_argument("--pack", required=True)
     s.add_argument("--out", help="output folder (default out, or out-portable with --portable)")
     s.add_argument("--portable", action="store_true", help="scrub names, numbers, addresses and other people's text from every example")

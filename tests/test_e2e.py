@@ -116,7 +116,8 @@ class EndToEndFindings(unittest.TestCase):
         got, text = run(["learn", *self.cfg, "--pack", str(copy), "--inbox", str(r / "inbox.jsonl")])
         self.assertEqual(got, 0)
         self.assertIn("1 new pairs", text)
-        self.assertIn("2 inbox lines were not valid JSON and were skipped", text)
+        self.assertIn("2 inbox lines are not a JSON object and were skipped", text)
+        self.assertIn("inbox.jsonl line 2: not json", text)                                      # the skipped lines are shown
 
     def test_model_answers(self):
         """Round 4: what a real model sends back is not always the bare form asked for."""

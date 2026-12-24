@@ -123,3 +123,62 @@ A 5,600-word licence text that ships with the operating system, as plain text, E
 - the embedding score with the real library
 - the MCP server inside a host application
 - the long-post file of an X archive
+
+# Simulated users (0.5.0)
+
+The ten rounds above used small fixtures. This round used three made-up people with full exports written in the vendors' real layouts, and then three fresh assistants who each played one of them and worked from the README alone, with no access to the code.
+
+| User | Exports | Size |
+| --- | --- | --- |
+| Maya, engineer, English, lower case and terse | Gmail Sent, Claude, X archive in two part files with threads and long posts, a git clone with AI co-authored and web-editor commits, gh JSON | 568 records |
+| Dmitry, founder, Russian and English | Gmail whole mailbox with the interface in Russian, full Telegram export, complete LinkedIn zip, ChatGPT in two numbered files | 614 records |
+| Lena, consultant, formal German and English, not technical | Gmail Sent with the interface in German, two single-chat Telegram exports, LinkedIn as a folder, newsletter files | 353 records |
+
+The generator knows which texts each user typed, so the corpus can be compared with the truth text for text. `tests/simulated/gen.py` is that generator and `tests/test_simulated_users.py` runs the comparison.
+
+## Part 1: readers against the truth
+
+| Source | First run, exact | After the fixes |
+| --- | --- | --- |
+| Gmail, Maya | 79 of 209 | 209 |
+| Gmail, Dmitry | 162 of 248, plus one unsent draft | 248 |
+| Gmail, Lena | 62 of 195 | 195 |
+| X posts and replies | 69 of 147, half the archive not read | 147 |
+| LinkedIn comments | 49 of 70 | 70 |
+| LinkedIn posts | 0 of 44 | 44 |
+| LinkedIn messages | 105 of 105, plus two unsent drafts | 105 |
+| ChatGPT | 83 of 90 | 90 |
+| Telegram, Claude, text files | exact | exact |
+
+Fourteen defects, all in how a real export differs from the tidy one the first fixtures assumed: Gmail's hard wrapping, HTML-only mail, localized labels, LinkedIn's two ways of quoting, X part files.
+
+## Part 2: three first runs from the README
+
+The three testers reported 52 problems. The ones that changed a result:
+
+- short German and Russian messages filed as English, which put German examples into the English skill
+- the portable build kept correspondents' mail domains and lower-case first names, and replaced every German noun with `{name}`
+- `eval` refused to run when a held-out message was a line the user also used elsewhere, with advice that could not fix it
+- `check` failed the user's own formulaic mail as "copied", and passed informal German and tidy capitalised English for a lower-case writer
+- pasted feedback in the workspace inbox was silently ignored
+- commands in the wrong folder quietly started a second corpus
+- one correspondent's affectionate sign-off was applied to everyone at outlook.com
+- the mailbox connection did not check the server's certificate (found in the security review that followed)
+
+All of these are fixed, each with a test.
+
+## Part 3: a fourth fresh user on the fixed version
+
+A fourth tester installed 0.5.0 from the README and re-tested twelve areas with two of the users' exports. Six passed outright and six partly. It found eight more problems, among them: house rules set after `pack` reached `out/` and not the installed skill, the desk or the MCP server; the Russian word "том" was removed from a portable build because someone named Том had been greeted; `check` failed 6 of 41 of the users' own held-out mails for sharing a stock sentence with one example. These are fixed too.
+
+## Reported and not fixed
+
+- No wording markers for German or Russian. The check rests on measured habits there.
+- The scrubbing of a portable build still cannot know a name the user never greeted, or a company name in German.
+- Changing one line of a desk queue drafts every message again.
+- `check` prints JSON. The review list has no way to change a record's language by hand.
+- The install steps for a Grok Bot and ChatGPT are still untested on real accounts.
+
+## What this round is not
+
+The exports were written by the same hand as the readers. They follow the layouts as documented and as widely reported, and they are not real exports. The model steps ran in manual mode with an assistant answering the job files, so no number from them says anything about a model. No real mailbox was used.

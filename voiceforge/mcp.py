@@ -64,6 +64,8 @@ def call(pack_dir, inbox, name: str, args: dict) -> str:
         return context(pack, _reg(pack, args), str(args.get("situation") or ""), str(args.get("recipient") or ""), int(args.get("k") or 5))
     if name == "voice_check":
         reg = _reg(pack, args)
+        if not str(args.get("text") or "").strip():
+            raise ToolError("voice_check needs the draft in `text`")
         res = checker.check(str(args.get("text") or ""), reg["stats"], reg["examples"])
         return json.dumps({"hard": res["hard"], "soft": res["soft"], "metrics": res["metrics"]}, ensure_ascii=False, indent=1)
     if name == "voice_log":
