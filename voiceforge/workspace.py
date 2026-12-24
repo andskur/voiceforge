@@ -50,7 +50,13 @@ export VOICEFORGE_INBOX="/full/path/to/this/folder/inbox"
 
 def init(path, owner: str = "Your Name") -> list[str]:
     root = Path(path)
+    fresh = not root.exists()
     root.mkdir(parents=True, exist_ok=True)
+    if fresh:
+        try:
+            root.chmod(0o700)          # real messages live here: other accounts on this machine have no business reading them
+        except OSError:
+            pass
     made = []
     example = resources.files("voiceforge").joinpath("data/voiceforge.example.toml").read_text(encoding="utf-8")
     config = example.replace("# Copy to voiceforge.toml (git-ignored) and fill in.", "# Settings of this voice workspace. Fill in the three lines below, then run ingest.")

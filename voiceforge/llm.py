@@ -68,7 +68,15 @@ def clean(text: str) -> str:
     return m.group(2).strip() if m else t
 
 
+def _plain_http(m: dict) -> None:
+    """An API key and private messages must not cross a network unencrypted. Plain http is for a model on this machine only."""
+    url = str(m.get("base_url", ""))
+    if url.lower().startswith("http://") and not re.match(r"(?i)http://(localhost|127\.\d+\.\d+\.\d+|\[::1\])([:/]|$)", url):
+        raise SystemExit(f"model {m['name']}: base_url {url} is plain http to another machine. The key and your messages would travel unencrypted. Use https.")
+
+
 def _key(m: dict) -> str:
+    _plain_http(m)
     env = m.get("key_env", "")
     key = os.environ.get(env, "") if env else ""
     if not key:

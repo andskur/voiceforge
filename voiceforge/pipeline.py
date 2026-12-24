@@ -55,7 +55,7 @@ def annotate(records: list[Record], cfg: dict) -> list[Record]:
             votes = (by_chat.get((r.source, r.to)) if r.to else None) or by_source.get((r.source, r.register))
             if votes:
                 top = votes.most_common(1)[0][0]
-                latin = bool(re.search(r"[a-zA-Z]{2}", r.text))
+                latin = len(re.findall(r"[a-zA-Z]{3,}", r.text)) >= 2
                 if not (top == "ru" and latin):          # words in Latin letters are not Russian, whatever the rest of the chat is
                     lang = top
         r.lang = lang

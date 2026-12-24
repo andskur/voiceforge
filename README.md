@@ -2,15 +2,15 @@
 
 Turns a person's own writing into a voice pack, and compiles that pack into skills so AI assistants draft the way that person writes.
 
-Status: 0.4.0. Every part of the design in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) has a first implementation. It has been through ten end-to-end rounds on generated data, recorded in [docs/E2E.md](docs/E2E.md), which found and fixed 18 defects. It has not been run on real exports, a live model service or a real mailbox. [What is built and what is not](#what-is-built-and-what-is-not) has the list. MIT licence.
+Status: 0.5.0, MIT licence. Every part of the design in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) is built. It has been tested on generated data only: ten end-to-end rounds, then three simulated users with exports written in the vendors' real layouts, who ran everything from this README ([docs/E2E.md](docs/E2E.md) has the record). It has not yet run on a real person's exports, a live model service or a real mailbox, so expect to report something on your first run. [What is tested and what is not](#what-is-tested-and-what-is-not) has the list.
 
-Ingest, review, pack, learn, compile, install, check and the MCP server run on your machine and call nothing. Five steps send text to the model you name: contrast, moves, eval, desk, and a lens built with `--model`. The corpus, the review list, the packs, the lenses and the compiled skills are git-ignored and never belong in this repository.
+Ingest, review, pack, learn, compile, install, check and the MCP server run on your machine and call nothing. Five steps send text to the model you name: contrast, moves, eval, desk, and a lens built with `--model`. Your corpus, packs and compiled skills live in a workspace folder of your own, never in this repository. [SECURITY.md](SECURITY.md) says what is stored where and what leaves your machine.
 
 # What it does
 
 1. **Ingest** reads your exports and keeps only text you typed. Quoted history, signatures, forwarded text and other people's messages are stripped. What you were replying to is kept as a short excerpt.
 2. **Review** flags text that looks AI-drafted or does not represent you, and writes a list you can correct.
-3. **Pack** measures the kept text per register and language: length, greetings, sign-offs, sentence shape, punctuation, repeated phrases, and your own rate for each AI marker.
+3. **Pack** measures the kept text per register and language: length, greetings, sign-offs, sentence shape, punctuation, formal or informal address, repeated phrases, and your own rate for each AI marker.
 4. **Contrast** and **moves** (optional, need a model) add default-against-real pairs and a short profile of how you ask, agree, decline and close.
 5. **Learn** turns drafts you edited into corrections and counted rules.
 6. **Compile** writes the skills and the other targets. **Install** puts them where an agent reads them.
@@ -19,34 +19,57 @@ Ingest, review, pack, learn, compile, install, check and the MCP server run on y
 9. **Desk** drafts a reply to every message that waits, from a queue file or straight from a mailbox. Drafts only.
 10. **Lens** builds a style lens from an author's books or articles, to reshape your own text.
 
-Registers: email, direct messages, comments, posts, chat, X posts, X replies and dev (commit messages, pull request descriptions, review comments, issues). One profile per register and language.
+Registers: `email`, `dm` (direct messages), `comment`, `post`, `chat` (what you type to assistants), `xpost`, `xreply` and `dev` (commit messages, pull request descriptions, review comments, issues). One profile per register and language.
+
+# Install
+
+You need Python 3.11 or newer and git. Check with `python3 --version`. If it is older or missing, get Python from [python.org/downloads](https://www.python.org/downloads/). All commands below are typed into a terminal (Terminal on a Mac, PowerShell or Windows Terminal on Windows).
+
+```bash
+git clone https://github.com/andskur/voiceforge
+cd voiceforge
+python3 -m pip install .
+voiceforge --help
+```
+
+Voiceforge has no dependencies. If `pip` refuses to install into the system Python, use `pipx install .` or a virtual environment (`python3 -m venv .venv`, then `.venv/bin/pip install .`).
 
 # Quick start
 
-Python 3.11 or newer. No dependencies.
+Everything about you lives in a workspace folder that `init` makes. Run every later command from inside it.
 
 ```bash
-pip install -e .
-voiceforge init ~/voice --owner "Your Name"    # a private workspace: config, corpus, packs, inbox
-cd ~/voice                                     # then fill in your addresses in voiceforge.toml
+voiceforge init ~/voice --owner "Your Name"
+cd ~/voice
+```
 
-voiceforge ingest \
-  --gmail exports/Sent.mbox \
-  --chats exports/claude/conversations.json \
-  --chats exports/chatgpt/conversations.json \
-  --linkedin exports/linkedin.zip \
-  --telegram exports/telegram/result.json \
-  --x exports/x-archive.zip \
-  --github ~/code/some-repo --github exports/github/prs.jsonl \
-  --text post=exports/posts
+Open `voiceforge.toml` in a plain text editor (TextEdit, Notepad, VS Code) and fill in the first lines. Keep the straight quotes:
 
+```toml
+own_emails = ["you@example.com", "you@work.example"]    # every address you send mail from
+own_names = ["Your Name", "Your Name As Telegram Shows It"]   # every spelling the exports use
+
+[pack]
+name = "yourname"            # one short word. The commands below call it <name>: type it without the angle brackets
+```
+
+Put your exports into the `exports` folder of the workspace ([Getting the exports](#getting-the-exports) says how to get each one), then read them. Give only the sources you have:
+
+```bash
+voiceforge ingest --gmail exports/Sent.mbox --linkedin exports/Complete_LinkedInDataExport.zip
+voiceforge ingest --telegram exports/telegram/result.json        # more sources can be added at any time
+```
+
+All the sources: `--gmail`, `--chats` (Claude and ChatGPT), `--linkedin`, `--telegram`, `--x`, `--github` and `--text`. Each can be given several times.
+
+```bash
 voiceforge review                              # writes review.tsv and prints a summary
-# edit review.tsv: put y or n in the first column to override a row
-voiceforge review --apply review.tsv
-
+voiceforge review --apply review.tsv           # after you edited the list (see "The review step")
 voiceforge pack                                # writes packs/<name>
 voiceforge compile --pack packs/<name>         # writes out/
 ```
+
+Ingest prints how many records each source gave, and a note when a source gave none: it names the addresses or names it saw in the file, so you can see what to put in the config. Records are merged by id, your review decisions are kept, and reading the same file again drops records it no longer gives (for example after you corrected the config).
 
 With a model set up (see [Models](#models)):
 
@@ -66,15 +89,15 @@ voiceforge learn   --pack packs/<name>                   # read the feedback inb
 voiceforge compile --pack packs/<name>                   # the next version of every target
 ```
 
-Ingest can be run again with more sources at any time. Records are merged by id and your review decisions are kept. It prints how many records each source gave, and says so when a source gave none.
-
 ## The workspace
 
-`voiceforge init` makes a folder with `voiceforge.toml`, `data/`, `packs/`, `inbox/`, `lenses/` and `exports/`, and starts a git repository in it. This repository, the engine, holds no personal data. The workspace does, so keep it in a private repository of its own. Its `.gitignore` leaves out raw exports and compiled skills, which can be rebuilt, and keeps the corpus, the packs, the evaluation results and the feedback inbox under version control. Point the inbox at it with `export VOICEFORGE_INBOX="$PWD/inbox"`.
+`voiceforge init` makes a folder with `voiceforge.toml`, `data/`, `packs/`, `inbox/`, `lenses/` and `exports/`, readable only by your own account, and starts a git repository in it. The workspace holds real messages, so if you push it anywhere, push it to a private repository. Its `.gitignore` leaves out raw exports and compiled skills, which can be rebuilt, and keeps the corpus, the packs, the evaluation results and the feedback inbox under version control.
+
+`ingest`, `review` and `pack` refuse to run in a folder that has no `voiceforge.toml`, so a command typed in the wrong folder does not start a second corpus.
 
 # Getting the exports
 
-Put every export in an `exports/` folder inside the repository. That folder is git-ignored. None of the exports needs attachments, photos or other media, and leaving them out makes each one much smaller and faster.
+Put every export in the `exports/` folder of your workspace. That folder is git-ignored. None of the exports needs attachments, photos or other media, and leaving them out makes each one much smaller and faster.
 
 | Source | Wait | What voiceforge reads | Flag |
 | --- | --- | --- | --- |
@@ -83,6 +106,9 @@ Put every export in an `exports/` folder inside the repository. That folder is g
 | ChatGPT | minutes | your own messages in chats | `--chats` |
 | LinkedIn | minutes for messages, about a day for the rest | your messages, comments and posts | `--linkedin` |
 | Telegram | minutes | your own messages in the chats you pick | `--telegram` |
+| X | hours to days | your posts, replies and long posts | `--x` |
+| GitHub | none | your commit messages, pull requests, issues, review comments | `--github` |
+| Text files | none | anything else you typed | `--text` |
 
 ## Gmail
 
@@ -153,7 +179,7 @@ Comments and posts are only in the larger archive, so request that one. The quic
 4. Choose the larger data archive (the first option, the one that includes connections, messages, posts and more).
 5. Click **Request archive** and confirm your password if asked.
 6. LinkedIn sends two emails. The first arrives within minutes with a partial archive that already holds `messages.csv`. The second arrives within about a day with the complete archive.
-7. Download the complete archive from the same page while the link is valid, which is 72 hours. Move the zip to `exports/`. There is no need to unzip it.
+7. Download the complete archive from the same page while the link is valid, which is 72 hours. Move the zip to `exports/`. There is no need to unzip it; an unzipped folder works too.
 
 ```bash
 voiceforge ingest --linkedin exports/Complete_LinkedInDataExport.zip
@@ -179,7 +205,7 @@ Export only the chats where you write as yourself. Two ways:
 3. Untick every media type (photos, videos, voice messages, stickers, files).
 4. Set **Format** to **Machine-readable JSON**.
 5. Pick the folder and click **Export**.
-6. The result is a folder with `result.json`. Move the folder to `exports/telegram/` and give it a name you recognise.
+6. The result is a folder with `result.json`. Move the folder to `exports/telegram/` and give it a name you recognise. Pass either the folder or the `result.json` inside it.
 
 ### Several chats at once
 
@@ -216,8 +242,9 @@ voiceforge ingest --x exports/x-archive.zip
 
 Notes:
 
-- Voiceforge reads `data/tweets.js` only. Posts go to the `xpost` register and replies to `xreply`. Reposts are skipped, and so are the leading @names of a reply and the shortened links.
-- Long posts written in the long-post editor are read from `data/note-tweet.js` into the `post` register. That reader is written from the known layout of the file and has not seen a real one.
+- Voiceforge reads `data/tweets.js` and, in a large archive, `data/tweets-part1.js` and the files after it. Posts go to the `xpost` register and replies to `xreply`. A reply to yourself is part of a thread and counts as a post. Reposts are skipped, and so are the leading @names of a reply and the shortened links.
+- Long posts written in the long-post editor are read from `data/note-tweet.js` into the `post` register, and the shortened copy of each in `tweets.js` is skipped. That reader is written from the known layout of the file and has not seen a real one.
+- Pass the zip, the unpacked folder, or `data/tweets.js` inside the unpacked folder. All three read the whole archive.
 
 ## GitHub
 
@@ -245,7 +272,8 @@ Notes:
 
 - Everything lands in the `dev` register.
 - A commit with an AI co-author line (Claude, Copilot, Cursor, Codex and similar) is flagged `ai:coauthored` and set aside. Merge commits, version bumps and reverts are skipped.
-- Bodies that are mostly code or a filled-in template are flagged `pasted`.
+- Commits made in GitHub's web editor carry a `users.noreply.github.com` address. Ingest names the authors it did not read, so you can add yours to `own_emails`.
+- Bodies that are mostly code are flagged `pasted`. Markdown in a pull request or an issue is normal and is not held against it.
 - The JSON files are read as they are. Filter them to your own items before saving, as the commands above do.
 
 ## Text files
@@ -256,7 +284,7 @@ Anything else you typed by hand, as `.txt` or `.md`:
 voiceforge ingest --text post=exports/posts --text email=exports/old-mail.txt
 ```
 
-The part before `=` is the register. A folder is read file by file. A line of three dashes splits one file into several texts.
+The part before `=` is the register and must be one of the eight listed under [What it does](#what-it-does). A folder is read file by file. A line of three dashes splits one file into several texts. A text file carries no date of writing, so the cut-off date does not apply to it: leave out files a model helped write.
 
 ## After the exports
 
@@ -284,6 +312,10 @@ Text is set aside by default when it carries one of these flags:
 | `pasted` | a chat turn that is mostly pasted material |
 | `long` | too long to be a short message |
 | `duplicate`, `tiny` | repeated or empty of content |
+
+`review.tsv` is a tab-separated table: open it in a spreadsheet program (LibreOffice, Numbers, Excel through its import dialog with UTF-8) or a text editor. To override a row, put `y` (keep) or `n` (set aside) in its first column, save it under the same name and in the same format, and run `voiceforge review --apply review.tsv`. Values that are not understood are reported, not guessed. The `source` and `conversation` columns let you sort by where a text came from and set a whole chat aside.
+
+A message too short to show its language (a bare "ok") is filed under the language of the conversation it came from.
 
 The review list has a `provenance` column: `typed` for text that is kept as yours, `AI-drafted` for text with an AI marker or an AI co-author line, `unknown` for long recent or pasted text. Text you edited after a model wrote it is never in the corpus. It lives in the feedback inbox.
 
@@ -328,7 +360,9 @@ Pack records, per register, which greeting and sign-off you use with each person
 - MCP: the `recipient` argument of `voice_context`
 - desk: automatic for mail
 
-This works for email only, where the address is known. A short hash of an address is not strong protection: someone who has the pack and guesses an address can confirm it.
+The line gives counts ("3 of 8"), so thin evidence reads as thin. A mail domain gets a line of its own only when you write to several people there in a way that differs from your usual one, and never for webmail domains.
+
+This works for email only, where the address is known. A short hash of an address is not strong protection: someone who has the pack and guesses an address can confirm it. The portable build carries nothing about recipients.
 
 ## Install
 
@@ -342,6 +376,10 @@ voiceforge install --pack packs/<name> --instructions ~/code/repo/AGENTS.md   # 
 
 Hosts: `claude-code`, `agents`, `codex`, `cursor`, `copilot`, `gemini`, `grok-build`. The instruction block covers commit messages, pull request text and review comments from your `dev` register, and points to the skill for everything else. Run install again after each compile.
 
+With `--project`, the skill folder with your real messages lands inside that project. Keep it out of version control or add `--portable`.
+
+Without a `dev` register in the pack, the instruction block only points to the skill.
+
 A Grok Bot and ChatGPT cannot be installed into from the command line. Their folders have an INSTALL.md.
 
 ## Portable build
@@ -350,11 +388,13 @@ A Grok Bot and ChatGPT cannot be installed into from the command line. Their fol
 voiceforge compile --pack packs/<name> --portable      # writes out-portable/
 ```
 
-Every example is scrubbed: email addresses, links, phone and long numbers, the name in a greeting, capitalised names inside sentences, and all text written by other people. Your own name stays. The scrubbing works by rule and can miss things, so read a portable build before it leaves your machine.
+Every example is scrubbed: email addresses, links, phone and long numbers, the name in a greeting, and that same name wherever else it appears and however it is cased. In languages other than German, a capitalised word inside a sentence is taken for a name too, unless it is in capitals throughout (API, Q3). All text written by other people is removed, and so is everything about recipients. Your own name stays.
+
+The scrubbing works by rule and misses things: a person you never greeted by name, a company or product name in German text, a street. Read a portable build before it leaves your machine.
 
 ## House rules
 
-Rules you set yourself go into every target and win over what was measured:
+Rules you set yourself go into every target and win over what was measured. Fill in the `[rules]` lines that are already in `voiceforge.toml` (a second `[rules]` heading is an error), then run compile: it reads the rules as they are now. The rules are instructions to the model. `voiceforge check` does not test a draft against them.
 
 ```toml
 [rules]
@@ -365,11 +405,11 @@ keep   = ["plz", "=)"]          # typed habits the Correct mode must not fix
 
 # Learning from edits
 
-A pair is a draft the skill produced and the text you kept. Pairs are written to a feedback inbox, one JSON line each, at `~/.voiceforge/inbox/<pack name>.jsonl` (change the folder with the `VOICEFORGE_INBOX` environment variable). Three ways in:
+A pair is a draft the skill produced and the text you kept. Pairs are written to a feedback inbox, one JSON line each, in a file named `<pack name>.jsonl`. Learn reads that file in three places and says which it found: the `inbox/` folder of the workspace you run it in, `~/.voiceforge/inbox/` (where an installed skill and the MCP server write by default), and the folder in the `VOICEFORGE_INBOX` environment variable if you set one. Three ways in:
 
 - the MCP tool `voice_log`
 - `python scripts/voice.py log` inside the skill folder
-- by hand: an assistant with no tools, such as a Grok Bot, prints the JSON line in Learn mode and you paste it into the file
+- by hand: an assistant with no tools, such as a Grok Bot, prints the JSON line in Learn mode and you paste it into `inbox/<pack name>.jsonl` in your workspace. The reply desk page has a "Copy feedback line" button for the same file. A pasted object that runs over several lines is read; lines that are not JSON are listed with their line number
 
 ```bash
 voiceforge learn --pack packs/<name> [--inbox file] [--model grok]
@@ -453,7 +493,14 @@ For each message the desk builds the voice context (the real messages closest to
 
 When a reply depends on a decision or a fact only you have, the model is told not to guess. The card then shows the question instead of a draft. Put your answer in the `note` field of the queue line, in your own words, and run the desk again.
 
-A queue file has one JSON object per line: `text` (the message to answer), and optionally `register`, `lang`, `sender`, `subject`, `recipient`, `note`.
+A queue file has one JSON object per line: `text` (the message to answer), and optionally `register`, `lang`, `sender`, `subject`, `recipient`, `note`. A line break inside a message is written `\n`:
+
+```json
+{"text": "Hi Sam,\n\ncould you send the contract by Friday?\n\nAnna", "sender": "Anna Lee <anna@example.com>", "subject": "Contract"}
+{"text": "are we still on for thursday?", "register": "dm"}
+```
+
+When `sender` holds an address, the greeting and sign-off you use with that person are looked up from it. Changing a queue line starts a new run folder, and the unchanged messages are drafted again.
 
 ## Mailboxes
 
@@ -466,7 +513,8 @@ password_env = "VF_IMAP_PERSONAL"      # the name of an environment variable tha
 ```
 
 - The password is an app password that you create in your Google account and put in your environment. It is never read from the config file.
-- Mail is fetched over IMAP from a mailbox opened read-only, and is not marked as read. Notifications, calendar mail and your own mail are skipped.
+- Mail is fetched over IMAP from a mailbox opened read-only, and is not marked as read. The server's certificate is checked. Notifications, calendar mail and your own mail are skipped.
+- A waiting mail is text from a stranger that goes into a model prompt. The prompt tells the model to treat it as material and not as instructions, and nothing is sent without you, but read a draft before you use it.
 - **Nothing is ever sent.** IMAP cannot send mail. With `--save-drafts`, each finished draft is put into the Drafts folder, threaded under the message it answers. Without that flag the mailbox is only read.
 - The mail part has been tested against a stand-in mailbox, not against Gmail.
 - The desk sends each waiting message, and the voice context built for it, to the model you name.
@@ -537,6 +585,8 @@ voiceforge eval --pack packs/<name> --model manual --targets installed --baselin
 
 That writes the draft jobs to a file. Give the file to the Bot that has the skill, ask it to answer every job and return the responses file, put that file where the message says, and run the command again. `--baseline-from` reuses the default drafts of an earlier run so the table still has its lower anchor.
 
+A held-out message whose text can also be read in the compiled skill (a line you reuse word for word) is left out of the run, and the run says so.
+
 Other options: `--limit` (held-out messages per register and language, default 10), `--run` (folder name, default date and model), `--no-baseline`, `--dry-run`.
 
 ## Regression gate
@@ -568,7 +618,11 @@ The column then shows the same closeness measure computed with that model. Witho
 voiceforge check --pack packs/<name> --register email --lang en draft.txt
 ```
 
-Hard findings: an AI marker you never use, a length above your usual range, the wrong language, a sentence copied from an example. Soft findings: a greeting or sign-off you do not use, sentence structure far from yours.
+It prints JSON with two lists and exits with code 1 when there is a hard finding.
+
+Hard findings: an AI marker you never use, a length above your usual range, the wrong language, informal address where you only use the formal one (du and Sie, ты and вы, je and u) or the reverse, a sentence copied from a single example. Soft findings: a greeting or sign-off you do not use, a mark you never type in that register (an em dash, a semicolon, an exclamation mark, an emoji, a list, bold), a capital start or a capital "I" where you type lower case, no contractions where you use them, sentence structure far from yours.
+
+The wording markers (stock openers, "not just X but Y", AI vocabulary) are English. In other languages the check rests on the measured habits above, which catch less.
 
 # Author lenses
 
@@ -604,9 +658,9 @@ voiceforge markers --file other.json   # validate another file
 
 The base is one self-contained JSON file with its own version, documented in [docs/MARKERS.md](docs/MARKERS.md). It also lives in its own repository, `andskur/ai-human-markers`. To use a checkout of that repository in place of the bundled copy, set `markers_path` in `voiceforge.toml` or the `VOICEFORGE_MARKERS` environment variable.
 
-# What is built and what is not
+# What is tested and what is not
 
-Built and tested on synthetic data:
+Built, and tested on generated data:
 
 - sources: Gmail, Claude and ChatGPT chats, LinkedIn, Telegram, X, GitHub history, text files
 - pack: measured profile, example bank, held-out set, house rules, contrast pairs, moves, corrections and rules learned from edits
@@ -619,7 +673,9 @@ Built and tested on synthetic data:
 
 Not done:
 
-- **Nothing has run on real data, a live model service or a real mailbox.** Every test uses generated exports, a stand-in model and a stand-in mailbox. The first real run will find differences.
+- **Nothing has run on a real person's data, a live model service or a real mailbox.** The simulated users' exports follow the vendors' layouts as documented and as widely reported (Gmail's 78-column wrapping, localized labels, LinkedIn's two ways of quoting, X archives split over files), but they were written by the same hand as the readers. A real export will still differ somewhere. If a count in the ingest summary looks wrong, open an issue with the summary table, never the data.
+- **The model steps were exercised in manual mode only**, with an assistant answering the job files. That tests the plumbing and the parsers. The numbers such a run prints say nothing about Grok, Claude or any other model.
+- **The install steps for a Grok Bot and for ChatGPT are written from the vendors' documentation** and have not been tried on a real account.
 - **The hosted reply desk app is still paused.** That is the browser app with a Gmail connector, stopped at the spec stage. The local desk above is its engine.
 - **The marker base is not public.** It has its own repository, `andskur/ai-human-markers`, with the JSON file, the format, a changelog and a standalone validator. It stays private until you decide to open it. This repository carries a copy of the same file and can read another one through `markers_path`. The two copies are kept in step by hand.
 
@@ -633,7 +689,7 @@ Not done:
 - Rules learned from edits are counts of visible changes. They do not understand why you changed something.
 - The scrubbing in the portable build and the name detection in it are heuristics.
 - Structural markers use simple proxies, not a parser.
-- Russian relies on your own baseline only. There is little published evidence on AI markers in Russian.
+- Every language other than English relies on your own baseline only: the wording markers are English, and there is little published evidence on AI markers elsewhere. Language detection knows English, Russian, German and Dutch; other languages are filed as English.
 - Some providers watermark model output. Style work does not affect that.
 
 # Layout
@@ -661,6 +717,7 @@ voiceforge/
   workspace.py    the private workspace scaffold
   cli.py          command line
 docs/             architecture, the marker base format, the end-to-end record
+SECURITY.md       what is stored, what leaves your machine, how to report a problem
 tests/            synthetic exports for every source, a stand-in model, end-to-end tests
 ```
 
@@ -670,7 +727,7 @@ tests/            synthetic exports for every source, a stand-in model, end-to-e
 python -m unittest discover -s tests -t .
 ```
 
-43 tests. The fixtures are synthetic, the model is a stand-in script and the mailbox is a stand-in class. No real data is in the repository and the tests call no service. `tests/test_e2e.py` holds a regression test for every defect the end-to-end rounds found, and checks that every command and flag shown in this README exists.
+72 tests. The fixtures are synthetic, the model is a stand-in script and the mailbox is a stand-in class. No real data is in the repository and the tests call no service. `tests/test_e2e.py` holds a regression test for every defect the end-to-end rounds found, and checks that every command and flag shown in this README exists. `tests/test_simulated_users.py` holds the tests from the simulated users, and `tests/simulated/gen.py` writes their exports: `python tests/simulated/gen.py <folder>`.
 
 # Licence
 
@@ -678,4 +735,4 @@ MIT. See [LICENSE](LICENSE). It covers the code and the marker base. It does not
 
 # Next
 
-A first run on real exports and the fixes it brings, a run against a live model, the desk against a real mailbox, and opening the marker base.
+A first run on real exports and the fixes it brings, a run against a live model, the desk against a real mailbox, wording markers for German and Russian, and opening the marker base.

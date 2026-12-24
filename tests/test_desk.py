@@ -34,7 +34,8 @@ class FakeIMAP:
         mail(f"{NAME} <{OWN}>", "note", "my own mail must be skipped", "<6@example.com>"),
     ]
 
-    def __init__(self, host, port):
+    def __init__(self, host, port, ssl_context=None):
+        FakeIMAP.verified = ssl_context is not None and ssl_context.verify_mode.name == "CERT_REQUIRED"
         FakeIMAP.log.append(("connect", host, port))
 
     def login(self, user, password):
