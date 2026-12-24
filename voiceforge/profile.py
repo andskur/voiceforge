@@ -107,7 +107,7 @@ def signoff(text: str, learned: dict | None = None) -> str:
         if tail:
             return " / ".join(tail)
     for i in range(n - 1, max(-1, n - 4), -1):
-        if CLOSE.match(ls[i]) and (i > 0 or n == 1):
+        if CLOSE.match(ls[i]) and i > 0:           # a message that is one line is a message, not a sign-off
             name = ls[i + 1] if i + 1 < n and wc(ls[i + 1]) <= 3 and ls[i + 1][-1] not in ".!?" else ""
             return ls[i] + (" / " + name if name else "")
     last = ls[-1]

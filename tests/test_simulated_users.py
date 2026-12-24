@@ -211,7 +211,10 @@ class Check(unittest.TestCase):
         sentence = "thank you for your message, I have looked at the offer and will come back to you with notes by the end of the week."
         twice = [{"text": sentence + f" {i}"} for i in range(2)]
         self.assertFalse(any("copies" in h for h in check.check(sentence, st, twice)["hard"]))
-        self.assertTrue(any("copies" in h for h in check.check(sentence, st, twice[:1])["hard"]))
+        self.assertTrue(any("copies 2" in h for h in check.check(sentence, st, twice[:1])["hard"]))           # nearly the whole draft is one example
+        part = check.check("hi tom, " + " ".join(sentence.split()[:14]) + " and then something entirely different follows here, about another matter altogether, at length.", st, twice[:1])
+        self.assertFalse(any("copies" in h for h in part["hard"]))
+        self.assertTrue(any("shares 14 words" in x for x in part["soft"]))                                    # a stock sentence is a note, not a failure
 
 
 class Portable(unittest.TestCase):
@@ -230,6 +233,12 @@ class Portable(unittest.TestCase):
         de = self.pack(["Hallo Frau Weber,\n\nvielen Dank für Ihre Nachricht. Ich habe mir das Angebot angesehen und melde mich bei Ihnen.\n\nViele Grüße\nLena"], "de")
         self.assertEqual(compiler.portable(de)["registers"][0]["examples"][0]["text"],
                          "Hallo Frau {name},\n\nvielen Dank für Ihre Nachricht. Ich habe mir das Angebot angesehen und melde mich bei Ihnen.\n\nViele Grüße\nLena")
+
+    def test_a_name_that_is_also_a_word(self):
+        texts = [f"Том, привет.\n\nСкинь плз отчёт {i} в том виде, как есть." for i in range(4)] + ["Привет, Аня!\n\nпередай ане спасибо"]
+        out = compiler.portable(self.pack(texts, "ru"))["registers"][0]["examples"]
+        self.assertIn("в том виде", out[0]["text"])                              # the word stays, the greeting name goes
+        self.assertTrue(out[0]["text"].startswith("{name}, привет."))
 
     def test_domain_forms_need_several_people_and_no_webmail(self):
         mk = lambda n, addr, dom, text: Record(id=f"{addr}{n}", source="gmail", register="email", ts="", text=text, to=hash_id(addr), to_kind=dom)

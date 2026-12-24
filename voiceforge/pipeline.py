@@ -52,7 +52,7 @@ def annotate(records: list[Record], cfg: dict) -> list[Record]:
             by_source[(r.source, r.register)][lang] += 1
     for r, (lang, sure) in zip(records, scored):
         if not sure:
-            votes = (by_chat.get((r.source, r.to)) if r.to else None) or by_source.get((r.source, r.register))
+            votes = (by_chat.get((r.source, r.to)) if r.to else None) or (by_source.get((r.source, r.register)) if wc(r.text) <= 3 else None)
             if votes:
                 top = votes.most_common(1)[0][0]
                 latin = len(re.findall(r"[a-zA-Z]{3,}", r.text)) >= 2

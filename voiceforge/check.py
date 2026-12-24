@@ -7,16 +7,22 @@ from . import markers, profile
 from .records import detect_lang, wc
 
 
-def _longest_run(a: list[str], b: list[str]) -> int:
-    best, prev = 0, [0] * (len(b) + 1)
-    for x in a:
+def _run(a: list[str], b: list[str]) -> tuple[int, str]:
+    """The longest stretch of words that a and b share, and the words themselves."""
+    best, end, prev = 0, 0, [0] * (len(b) + 1)
+    for i, x in enumerate(a, 1):
         cur = [0] * (len(b) + 1)
         for j, y in enumerate(b, 1):
             if x == y:
                 cur[j] = prev[j - 1] + 1
-                best = max(best, cur[j])
+                if cur[j] > best:
+                    best, end = cur[j], i
         prev = cur
-    return best
+    return best, " ".join(a[end - best:end])
+
+
+def _longest_run(a: list[str], b: list[str]) -> int:
+    return _run(a, b)[0]
 
 
 def check(text: str, st: dict, examples: list[dict] | None = None) -> dict:
@@ -30,9 +36,13 @@ def check(text: str, st: dict, examples: list[dict] | None = None) -> dict:
     if m["words"] > 6 and detect_lang(text) != lang:
         hard.append(f"not in the language of this register ({lang}): the draft reads as {detect_lang(text)}")
     body = profile.tokens(profile.body_only(text, st.get("learned")))
-    copied = [ex for ex in examples or [] if _longest_run(body, profile.tokens(profile.body_only(ex["text"], st.get("learned")))) >= 12]
-    if len(copied) == 1:      # a sentence the author uses in several messages is the author's own stock wording, not a copy
-        hard.append("copies a full sentence from one of the examples: \"" + " ".join(copied[0]["text"].split())[:70] + "...\"")
+    runs = sorted((_run(body, profile.tokens(profile.body_only(ex["text"], st.get("learned")))) for ex in examples or []), reverse=True)
+    copied = [r for r in runs if r[0] >= 12]
+    # A sentence the author uses in several messages is the author's own stock wording. One long stretch from a single example is a copy.
+    if len(copied) == 1 and (copied[0][0] >= 20 or copied[0][0] >= 0.8 * max(1, len(body))):
+        hard.append(f"copies {copied[0][0]} words in a row from one of the examples: \"{copied[0][1][:90]}\"")
+    elif len(copied) == 1:
+        soft.append(f"shares {copied[0][0]} words in a row with one of the examples: \"{copied[0][1][:90]}\"")
     formal, informal = profile.address(text, lang)
     a = st.get("address") or {}
     if lang in profile.ADDRESS and a.get("formal", 0) + a.get("informal", 0) >= 5:

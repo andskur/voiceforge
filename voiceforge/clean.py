@@ -165,4 +165,4 @@ def quoted_incoming(rest, cap):
             out.append(s)
         if sum(len(x) + 1 for x in out) > cap:
             break
-    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()[:cap]
+    return unwrap(re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip(), width=76)[:cap]

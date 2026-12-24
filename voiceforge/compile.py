@@ -77,16 +77,40 @@ def known_names(pack: dict) -> set[str]:
     """Names of other people the author is seen to use: whoever is greeted in the first line of a message. The author's own name is not one."""
     own = {w.lower() for w in re.findall(r"[^\W\d_]+", pack.get("owner", ""))}
     names: set[str] = set()
+    typed_lower: set[str] = set()
+    bodies = []
     for reg in pack.get("registers", []):
         learned = reg.get("stats", {}).get("learned")
         for e in reg.get("examples", []) + reg.get("heldout", []):
             first = next((ln.strip() for ln in (e.get("text") or "").split("\n") if ln.strip()), "")
             form = profile.opener(e.get("text") or "", learned)
             if "{name}" not in form:
+                bodies.append(e.get("text") or "")
                 continue
+            bodies.append("\n".join((e.get("text") or "").strip().split("\n")[1:]))
             fixed = {w.lower() for w in re.findall(r"[^\W\d_]+", form.replace("{name}", ""))}
-            names |= {w.lower() for w in re.findall(r"[^\W\d_]+", first) if w.lower() not in fixed and len(w) > 1}
-    return names - own - _KEEP
+            found = [w for w in re.findall(r"[^\W\d_]+", first) if w.lower() not in fixed and len(w) > 1]
+            names |= {w.lower() for w in found}
+            typed_lower |= {w for w in found if w.islower()}
+    names = names - own - _KEEP
+    # A few names are also ordinary words ("том" is a name and is "that"; Will, May, Mark). For those, where the author
+    # capitalises the name in greetings, only the capitalised form goes. Every other known name goes in any case.
+    words = {n for n in names if n in _ALSO_WORDS and n not in typed_lower}
+    return {n if n not in words else n.capitalize() for n in names}
+
+
+_ALSO_WORDS = set("том вера надежда любовь роман слава лев мир will may mark bill sue grace rose art pat rob jack hope faith joy april june august "
+                  "summer dawn rich nick frank grant chase drew miles bob dick don gene guy herb jay lance les marty ray rod sandy skip stu ted wade "
+                  "anders max kai mats".split())
+
+
+def _drop_names(t: str, names) -> str:
+    """Replace known names. A name given in lower case goes in any case; one given capitalised goes only as written."""
+    for flag, group in (("(?i)", [n for n in names if n.islower()]), ("", [n for n in names if not n.islower()])):
+        pat = "|".join(sorted((re.escape(n) for n in group), key=len, reverse=True))
+        if pat:
+            t = re.sub(rf"{flag}(?<![\w{{])({pat})(?![\w}}])", "{name}", t)
+    return t
 
 
 def scrub(text: str, names=(), lang: str = "en", owner: str = "") -> str:
@@ -106,9 +130,7 @@ def scrub(text: str, names=(), lang: str = "en", owner: str = "") -> str:
     t = "\n".join(lines)
     t = re.sub(rf"(?i)\b({_TITLES})(\.?\s+)[^\W\d_][\w'’-]+", lambda m: m.group(1) + m.group(2) + "{name}", t)
     if names:
-        pat = "|".join(sorted((re.escape(n) for n in names if n not in own), key=len, reverse=True))
-        if pat:
-            t = re.sub(rf"(?i)(?<![\w{{])({pat})(?![\w}}])", "{name}", t)
+        t = _drop_names(t, {n for n in names if n.lower() not in own})
     if lang != "de":
         def cap(m):
             w = m.group(1)
@@ -129,8 +151,7 @@ def portable(pack: dict) -> dict:
             t["real"], t["default"], t["reply_to"] = keep(t["real"]), keep(t["default"]), ""
         reg["recipients"] = {}                    # hashed addresses and mail domains say who the author writes to
         if names:
-            pat = "|".join(sorted((re.escape(n) for n in names), key=len, reverse=True))
-            drop = lambda s: re.sub(rf"(?i)(?<![\w{{])({pat})(?![\w}}])", "{name}", s)
+            drop = lambda s: _drop_names(s, names)
             reg["profile"] = drop(reg["profile"])
             reg["moves"] = drop(reg.get("moves", ""))
             for ph in reg["stats"].get("phrases", []):
@@ -424,9 +445,9 @@ def card(pack: dict, budget: int | None = None) -> str:
     for r in regs:
         st = r["stats"]
         line = f"{SHORT.get(r['register'], r['register'])} ({r['lang']}): {st['words']['p10']} to {st['words']['p90']} words"
-        if st["openers"] and st["openers"][0]["share"] >= 30 and not st["openers"][0]["form"].startswith("("):
+        if st["openers"] and st["openers"][0]["share"] >= 15 and not st["openers"][0]["form"].startswith("("):
             line += f", opens \"{st['openers'][0]['form']}\""
-        if st["signoffs"] and st["signoffs"][0]["share"] >= 30 and not st["signoffs"][0]["form"].startswith("("):
+        if st["signoffs"] and st["signoffs"][0]["share"] >= 15 and not st["signoffs"][0]["form"].startswith("("):
             line += f", closes \"{st['signoffs'][0]['form']}\""
         ad = st.get("address") or {}
         if r["lang"] in profile.ADDRESS and ad.get("formal", 0) + ad.get("informal", 0) >= 5 and not (ad["formal"] and ad["informal"]):
@@ -545,10 +566,10 @@ def main():
         pack = json.loads((HERE / "data" / "pack.json").read_text(encoding="utf-8"))
         draft, final = read(a.draft_file).strip(), read(a.final_file).strip()
         inbox = Path(os.environ.get("VOICEFORGE_INBOX", "~/.voiceforge/inbox")).expanduser() / (pack["name"] + ".jsonl")
-        inbox.parent.mkdir(parents=True, exist_ok=True)
+        inbox.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         row = {"id": hashlib.sha1((draft + "|" + final).encode("utf-8")).hexdigest()[:12], "ts": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()),
                "register": a.register, "lang": a.lang, "draft": draft, "final": final, "reply_to": a.reply_to[:300]}
-        with inbox.open("a", encoding="utf-8") as fh:
+        with open(os.open(inbox, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "a", encoding="utf-8") as fh:
             fh.write(json.dumps(row, ensure_ascii=False) + "\\n")
         print(f"logged to {inbox}")
 
@@ -623,6 +644,11 @@ def compile_pack(pack_dir, out_dir, portable_build: bool = False, rules: dict | 
     pack, out = load_pack(pack_dir), Path(out_dir)
     if rules is not None:
         pack["rules"] = {k: [str(x) for x in rules.get(k, [])] for k in ("always", "never", "keep")}
+        manifest_path = Path(pack_dir) / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if manifest.get("rules") != pack["rules"]:           # install, the desk, eval and the MCP server read the pack: keep its rules current
+            manifest["rules"] = pack["rules"]
+            manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
     if not any(r["register"] == "dev" for r in pack["registers"]) and "dev" not in " ".join(NOTES):
         NOTES.append("the pack has no dev register (commit messages, pull requests), so the instruction files only point to the skill")
     if portable_build:
@@ -665,6 +691,10 @@ def install(pack_dir, host: str, project: str | None = None, portable_build: boo
         p = base / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(text, encoding="utf-8")
+    try:
+        (base / skill_name(pack)).chmod(0o700)       # the folder holds real messages
+    except OSError:
+        pass
     return base / skill_name(pack)
 
 

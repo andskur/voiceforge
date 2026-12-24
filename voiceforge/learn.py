@@ -42,8 +42,8 @@ def log(path, draft: str, final: str, register: str, lang: str, reply_to: str = 
     if not row["draft"] or not row["final"]:
         raise ValueError("both the draft and the kept text are needed")
     p = Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    with p.open("a", encoding="utf-8") as fh:
+    p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with open(os.open(p, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "a", encoding="utf-8") as fh:      # drafts and sent text: the owner's eyes only
         fh.write(json.dumps(row, ensure_ascii=False) + "\n")
     return row
 

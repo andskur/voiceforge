@@ -65,10 +65,15 @@ def recipient_note(recipients: dict, recipient: str) -> str:
         s = "with no sign-off" if f["signoff"].startswith("(") else f'with "{f["signoff"]}" (a slash is a line break)'
         return f"most often opens {o} ({f.get('opener_n', n)} of {n}) and closes {s} ({f.get('signoff_n', n)} of {n})"
 
+    def advice(f: dict) -> str:
+        n = max(1, f.get("n", 1))
+        settled = min(f.get("opener_n", n), f.get("signoff_n", n)) * 2 >= n
+        return "Prefer those forms unless the message calls for another." if settled else "No form is settled with them, so go by the register's usual forms and the message itself."
+
     hit = recipients.get("people", {}).get(hashlib.sha1(addr.encode("utf-8")).hexdigest()[:12])
     if hit:
-        return f"To this recipient ({hit['n']} earlier messages) the author {form(hit)}. Prefer those forms unless the message calls for another."
+        return f"To this recipient ({hit['n']} earlier messages) the author {form(hit)}. {advice(hit)}"
     kind = recipients.get("kinds", {}).get(addr.split("@")[-1])
     if kind:
-        return f"To people at {addr.split('@')[-1]} ({kind['n']} earlier messages) the author {form(kind)}. Prefer those forms unless the message calls for another."
+        return f"To people at {addr.split('@')[-1]} ({kind['n']} earlier messages) the author {form(kind)}. {advice(kind)}"
     return ""

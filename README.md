@@ -32,7 +32,7 @@ python3 -m pip install .
 voiceforge --help
 ```
 
-Voiceforge has no dependencies. If `pip` refuses to install into the system Python, use `pipx install .` or a virtual environment (`python3 -m venv .venv`, then `.venv/bin/pip install .`).
+Voiceforge has no dependencies. If `pip` refuses to install into the system Python, use `pipx install .`, or a virtual environment: `python3 -m venv .venv`, then `.venv/bin/pip install .`, and from then on call the program as `.venv/bin/voiceforge` (on Windows `.venv\Scripts\voiceforge`) or activate the environment first. Where this page writes `python`, type `python3` if that is what your system calls it.
 
 # Quick start
 
@@ -394,7 +394,7 @@ The scrubbing works by rule and misses things: a person you never greeted by nam
 
 ## House rules
 
-Rules you set yourself go into every target and win over what was measured. Fill in the `[rules]` lines that are already in `voiceforge.toml` (a second `[rules]` heading is an error), then run compile: it reads the rules as they are now. The rules are instructions to the model. `voiceforge check` does not test a draft against them.
+Rules you set yourself go into every target and win over what was measured. Fill in the `[rules]` lines that are already in `voiceforge.toml` (a second `[rules]` heading is an error), then run compile: it reads the rules as they are now and stores them in the pack, so install, the desk, eval and the MCP server use them too. The rules are instructions to the model. `voiceforge check` does not test a draft against them.
 
 ```toml
 [rules]
@@ -409,7 +409,8 @@ A pair is a draft the skill produced and the text you kept. Pairs are written to
 
 - the MCP tool `voice_log`
 - `python scripts/voice.py log` inside the skill folder
-- by hand: an assistant with no tools, such as a Grok Bot, prints the JSON line in Learn mode and you paste it into `inbox/<pack name>.jsonl` in your workspace. The reply desk page has a "Copy feedback line" button for the same file. A pasted object that runs over several lines is read; lines that are not JSON are listed with their line number
+- by hand, one line per pair: `{"register": "email", "lang": "en", "draft": "what the assistant wrote", "final": "what you sent", "reply_to": "the message being answered, optional"}`
+- by hand, the easy way: an assistant with no tools, such as a Grok Bot, prints the JSON line in Learn mode and you paste it into `inbox/<pack name>.jsonl` in your workspace. The reply desk page has a "Copy feedback line" button for the same file. A pasted object that runs over several lines is read; lines that are not JSON are listed with their line number
 
 ```bash
 voiceforge learn --pack packs/<name> [--inbox file] [--model grok]
@@ -727,7 +728,7 @@ tests/            synthetic exports for every source, a stand-in model, end-to-e
 python -m unittest discover -s tests -t .
 ```
 
-72 tests. The fixtures are synthetic, the model is a stand-in script and the mailbox is a stand-in class. No real data is in the repository and the tests call no service. `tests/test_e2e.py` holds a regression test for every defect the end-to-end rounds found, and checks that every command and flag shown in this README exists. `tests/test_simulated_users.py` holds the tests from the simulated users, and `tests/simulated/gen.py` writes their exports: `python tests/simulated/gen.py <folder>`.
+73 tests. The fixtures are synthetic, the model is a stand-in script and the mailbox is a stand-in class. No real data is in the repository and the tests call no service. `tests/test_e2e.py` holds a regression test for every defect the end-to-end rounds found, and checks that every command and flag shown in this README exists. `tests/test_simulated_users.py` holds the tests from the simulated users, and `tests/simulated/gen.py` writes their exports: `python tests/simulated/gen.py <folder>`.
 
 # Licence
 

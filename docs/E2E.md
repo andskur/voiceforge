@@ -167,6 +167,10 @@ The three testers reported 52 problems. The ones that changed a result:
 
 All of these are fixed, each with a test.
 
+## Part 3: a fourth fresh user on the fixed version
+
+A fourth tester installed 0.5.0 from the README and re-tested twelve areas with two of the users' exports. Six passed outright and six partly. It found eight more problems, among them: house rules set after `pack` reached `out/` and not the installed skill, the desk or the MCP server; the Russian word "том" was removed from a portable build because someone named Том had been greeted; `check` failed 6 of 41 of the users' own held-out mails for sharing a stock sentence with one example. These are fixed too.
+
 ## Reported and not fixed
 
 - No wording markers for German or Russian. The check rests on measured habits there.
