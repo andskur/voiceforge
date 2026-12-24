@@ -36,10 +36,14 @@ Private. This folder holds real messages. Keep the repository private and do not
 | `exports/` | raw exports, not committed |
 | `out/` | compiled skills, not committed |
 
-Commands are run from this folder. The inbox lives here when `VOICEFORGE_INBOX` points at `inbox/`:
+Commands are run from this folder.
+
+`voiceforge learn` reads the feedback inbox in three places: `inbox/<pack name>.jsonl` here, the folder named in the
+`VOICEFORGE_INBOX` environment variable, and `~/.voiceforge/inbox/`, where an installed skill or the MCP server writes
+when that variable is not set. To have everything written here, set it once in your shell profile:
 
 ```bash
-export VOICEFORGE_INBOX="$PWD/inbox"
+export VOICEFORGE_INBOX="/full/path/to/this/folder/inbox"
 ```
 """
 
@@ -49,7 +53,12 @@ def init(path, owner: str = "Your Name") -> list[str]:
     root.mkdir(parents=True, exist_ok=True)
     made = []
     example = resources.files("voiceforge").joinpath("data/voiceforge.example.toml").read_text(encoding="utf-8")
-    files = {"voiceforge.toml": example.replace('owner = "Your Name"', f'owner = "{owner}"'), ".gitignore": IGNORE, "README.md": README.format(owner=owner)}
+    config = example.replace("# Copy to voiceforge.toml (git-ignored) and fill in.", "# Settings of this voice workspace. Fill in the three lines below, then run ingest.")
+    if owner != "Your Name":
+        slug = "".join(c for c in owner.split()[0].lower() if c.isalnum()) or "voice"
+        config = (config.replace('owner = "Your Name"', f'owner = "{owner}"').replace('own_names = ["Your Name"]', f'own_names = ["{owner}"]')
+                  .replace('name = "yourname"', f'name = "{slug}"'))
+    files = {"voiceforge.toml": config, ".gitignore": IGNORE, "README.md": README.format(owner=owner)}
     for name, text in files.items():
         if not (root / name).exists():
             (root / name).write_text(text, encoding="utf-8")

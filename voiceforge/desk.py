@@ -38,6 +38,8 @@ def load_queue(path) -> list[dict]:
         if not str(row.get("text", "")).strip():
             continue
         row.setdefault("id", hash_id("desk", n, row["text"][:80]))
+        if not row.get("recipient") and "@" in str(row.get("sender", "")):
+            row["recipient"] = row["sender"]          # a reply goes to whoever sent the message
         items.append(row)
     return items
 

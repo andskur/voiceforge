@@ -12,6 +12,7 @@ already has. It is the way to test a Grok Bot or any assistant with no API.
 from __future__ import annotations
 
 import json
+import sys
 import re
 from collections import Counter
 from datetime import date
@@ -116,7 +117,12 @@ def run(pack_dir, cfg: dict, model_name: str, targets: list[str], judge_name: st
     rendered, owner = render(pack), pack["owner"]
     leaked = _leaks(pack, items, rendered)
     if leaked:
-        raise SystemExit(f"{len(leaked)} held-out records also appear in the compiled skill; run pack again before evaluating")
+        # A held-out message that can be read in the skill would be copied, not written. It is left out of this run.
+        print(f"{len(leaked)} held-out messages are left out of this run, because their text can also be read in the compiled skill "
+              f"(ids: {', '.join(leaked[:8])}{'...' if len(leaked) > 8 else ''}). Run pack and compile again to hold out others.", file=sys.stderr)
+        items = [it for it in items if it["id"] not in set(leaked)]
+        if not items:
+            raise SystemExit("no held-out message is left to evaluate. Run pack and compile again, then eval.")
     arms = (["default"] if baseline and not baseline_from else []) + list(targets)
 
     def system(arm: str, it: dict) -> str:

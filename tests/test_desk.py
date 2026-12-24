@@ -148,12 +148,13 @@ class DeskTest(unittest.TestCase):
         recs += [Record(id=f"b{n}", source="gmail", register="email", ts="2025-01-01", text=f"Hi Tom,\n\nnoted {n}.\n\nKind Regards,\nSam Rivers", to=hash_id(f"p{n}@corp.com"), to_kind="corp.com")
                  for n in range(9)]
         rc = pipeline.recipients(recs)
-        self.assertEqual(rc["usual"], {"opener": "Hi {name},", "signoff": "Kind Regards,"})
-        self.assertEqual(rc["people"][hash_id("mila@studio.org")], {"n": 4, "opener": "Hey,", "signoff": "Cheers,"})
+        self.assertEqual(rc["usual"], {"opener": "Hi {name},", "signoff": "Kind Regards, / Sam Rivers"})     # the sign-off keeps its name line
+        self.assertEqual(rc["people"][hash_id("mila@studio.org")], {"n": 4, "opener": "Hey,", "opener_n": 4, "signoff": "Cheers, / Sam", "signoff_n": 4})
         self.assertNotIn("corp.com", rc["kinds"])                                # the usual forms are not repeated per kind
         self.assertNotIn("mila", json.dumps(rc))                                 # no address is stored
         note = compiler.recipient_note(rc, " Mila@Studio.org ")
-        self.assertIn('opens with "Hey," and closes with "Cheers,"', note)
+        self.assertIn('opens with "Hey," (4 of 4) and closes with "Cheers, / Sam"', note)
+        self.assertEqual(compiler.recipient_note(rc, "Mila <mila@studio.org>"), note)             # a name in front of the address is fine
         self.assertEqual(compiler.recipient_note(rc, "nobody@nowhere.io"), "")
         stored = json.loads((self.pack / "registers/email.en/recipients.json").read_text(encoding="utf-8"))
         self.assertTrue(stored["people"])

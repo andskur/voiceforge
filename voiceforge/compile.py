@@ -66,12 +66,35 @@ def skill_name(pack: dict) -> str:
 
 # ---------------------------------------------------------------- scrubbing for the portable build and the card
 
-_CAL = set("monday tuesday wednesday thursday friday saturday sunday january february march april may june july august september "
-           "october november december i i'm i'll i've i'd".split())
+_KEEP = set("monday tuesday wednesday thursday friday saturday sunday january february march april may june july august september "
+            "october november december i i'm i'll i've i'd ok okay yes no thanks thank hi hello hey dear best regards cheers "
+            "montag dienstag mittwoch donnerstag freitag samstag sonntag januar februar märz mai juni juli oktober dezember "
+            "понедельник вторник среда среду четверг пятница пятницу суббота воскресенье".split())
+_TITLES = r"frau|herr|mr|mrs|ms|miss|dr|prof|mevrouw|meneer|madame|monsieur|господин|госпожа"
 
 
-def scrub(text: str) -> str:
-    """Remove what identifies other people: addresses, links, numbers, names. A heuristic, not a guarantee."""
+def known_names(pack: dict) -> set[str]:
+    """Names of other people the author is seen to use: whoever is greeted in the first line of a message. The author's own name is not one."""
+    own = {w.lower() for w in re.findall(r"[^\W\d_]+", pack.get("owner", ""))}
+    names: set[str] = set()
+    for reg in pack.get("registers", []):
+        learned = reg.get("stats", {}).get("learned")
+        for e in reg.get("examples", []) + reg.get("heldout", []):
+            first = next((ln.strip() for ln in (e.get("text") or "").split("\n") if ln.strip()), "")
+            form = profile.opener(e.get("text") or "", learned)
+            if "{name}" not in form:
+                continue
+            fixed = {w.lower() for w in re.findall(r"[^\W\d_]+", form.replace("{name}", ""))}
+            names |= {w.lower() for w in re.findall(r"[^\W\d_]+", first) if w.lower() not in fixed and len(w) > 1}
+    return names - own - _KEEP
+
+
+def scrub(text: str, names=(), lang: str = "en", owner: str = "") -> str:
+    """Remove what identifies other people: addresses, links, numbers, names. A heuristic, not a guarantee.
+    `names` are names known from the author's greetings; they go wherever they stand and however they are cased.
+    Beyond those, a capitalised word inside a sentence is taken for a name, except in German, where every noun is capitalised,
+    and except for words in capitals throughout (API, CI), which are terms."""
+    own = {w.lower() for w in re.findall(r"[^\W\d_]+", owner)}
     t = re.sub(r"[\w.+-]+@[\w-]+\.[\w.-]+", "{email}", text or "")
     t = re.sub(r"https?://\S+|www\.\S+", "{link}", t)
     t = re.sub(r"\+?\d[\d\s().-]{6,}\d", "{number}", t)
@@ -81,19 +104,37 @@ def scrub(text: str) -> str:
         first = next(i for i, ln in enumerate(lines) if ln.strip())
         lines[first] = form
     t = "\n".join(lines)
-    return re.sub(r"(?<=[a-zа-яё,;:]\s)([A-ZА-ЯЁ][\w'’-]+)", lambda m: m.group(1) if m.group(1).lower() in _CAL else "{name}", t)
+    t = re.sub(rf"(?i)\b({_TITLES})(\.?\s+)[^\W\d_][\w'’-]+", lambda m: m.group(1) + m.group(2) + "{name}", t)
+    if names:
+        pat = "|".join(sorted((re.escape(n) for n in names if n not in own), key=len, reverse=True))
+        if pat:
+            t = re.sub(rf"(?i)(?<![\w{{])({pat})(?![\w}}])", "{name}", t)
+    if lang != "de":
+        def cap(m):
+            w = m.group(1)
+            return w if (w.lower() in _KEEP or w.lower() in own or w.isupper() or any(c.isdigit() for c in w)) else "{name}"
+        t = re.sub(r"(?<=[a-zа-яё,;:]\s)([A-ZА-ЯЁ][\w'’-]+)", cap, t)
+    return t
 
 
 def portable(pack: dict) -> dict:
-    """A copy of the pack that can leave the machine: examples scrubbed, other people's text removed."""
+    """A copy of the pack that can leave the machine: examples scrubbed, other people's text and everything about recipients removed."""
     out = copy.deepcopy(pack)
-    owner = out["owner"]
-    keep = lambda s: scrub(s.replace(owner, "\x00")).replace("\x00", owner)
+    owner, names = out["owner"], known_names(pack)
     for reg in out["registers"]:
+        keep = lambda s: scrub(s, names, reg["lang"], owner)
         for e in reg["examples"]:
             e["text"], e["reply_to"] = keep(e["text"]), ""
         for t in reg["contrast"] + reg["corrections"]:
             t["real"], t["default"], t["reply_to"] = keep(t["real"]), keep(t["default"]), ""
+        reg["recipients"] = {}                    # hashed addresses and mail domains say who the author writes to
+        if names:
+            pat = "|".join(sorted((re.escape(n) for n in names), key=len, reverse=True))
+            drop = lambda s: re.sub(rf"(?i)(?<![\w{{])({pat})(?![\w}}])", "{name}", s)
+            reg["profile"] = drop(reg["profile"])
+            reg["moves"] = drop(reg.get("moves", ""))
+            for ph in reg["stats"].get("phrases", []):
+                ph["phrase"] = drop(ph["phrase"])
     return out
 
 
@@ -149,20 +190,7 @@ def _glossary(pack: dict) -> str:
     return "# AI markers\n\nWhat each marker named in the registers means.\n\n" + "\n".join(lines) + "\n\n"
 
 
-def recipient_note(recipients: dict, recipient: str) -> str:
-    """One line on how the author writes to this recipient, or an empty string. `recipient` is an email address."""
-    from .records import hash_id
-    addr = (recipient or "").strip().lower()
-    if not addr or not recipients:
-        return ""
-    form = lambda f: f"opens with \"{f['opener']}\" and closes with \"{f['signoff']}\""
-    hit = recipients.get("people", {}).get(hash_id(addr))
-    if hit:
-        return f"To this recipient ({hit['n']} earlier messages) the author {form(hit)}. Use those forms."
-    kind = recipients.get("kinds", {}).get(addr.split("@")[-1])
-    if kind:
-        return f"To addresses at {addr.split('@')[-1]} ({kind['n']} earlier messages) the author {form(kind)}. Use those forms."
-    return ""
+from .retrieve import recipient_note  # noqa: E402,F401  (re-exported: the desk and the MCP server import it from here)
 
 
 FAMILY = {"claude": "claude", "grok-bot": "grok"}
@@ -238,6 +266,18 @@ LEARN_JSON = ('Print one line of JSON and nothing else: {"register": "...", "lan
 CHECK_SCRIPT = " If you can run scripts, also run `python scripts/voice.py check --register <register> --lang <language> <file>` on the draft and fix hard findings once."
 
 
+PLURAL = {"email": "email", "dm": "direct messages", "comment": "comments", "post": "posts", "chat": "chat messages", "xpost": "X posts", "xreply": "X replies",
+          "dev": "commit messages, pull request text and review comments"}
+SINGLE = {"email": "email", "dm": "direct message", "comment": "comment", "post": "post", "chat": "chat message", "xpost": "X post", "xreply": "X reply",
+          "dev": "commit message, pull request or review comment"}
+
+
+def _listed(pack: dict, words: dict, last: str = "and") -> str:
+    """The registers this pack really has, in words."""
+    have = [words[r] for r in words if any(x["register"] == r for x in pack["registers"])] or list(words.values())[:5]
+    return have[0] if len(have) == 1 else ", ".join(have[:-1]) + f" {last} " + have[-1]
+
+
 def _core(pack: dict, where: str, scripts: bool = False) -> str:
     owner = pack["owner"]
     first = owner.split()[0]
@@ -245,7 +285,7 @@ def _core(pack: dict, where: str, scripts: bool = False) -> str:
     learn_how = (LEARN_SCRIPT + " " + LEARN_JSON) if scripts else LEARN_JSON
     return f"""# Writing as {owner}
 
-This skill makes short text read as {first} typed it: email, direct messages, comments, posts and chat. It works from {first}'s real messages and from numbers measured on them. It is not a style guide to interpret. Imitate the examples.
+This skill makes short text read as {first} typed it: {_listed(pack, PLURAL)}. It works from {first}'s real messages and from numbers measured on them. It is not a style guide to interpret. Imitate the examples.
 
 ## Pick the mode
 
@@ -258,7 +298,7 @@ If it is unclear which one is wanted, ask one short question.
 
 ## Draft
 
-1. Pick the register (email, direct message, comment, post, chat) and the language. The language is the language of the message being answered, or the one {first} asks for.
+1. Pick the register ({_listed(pack, SINGLE, 'or')}) and the language. The language is the language of the message being answered, or the one {first} asks for.
 2. {where}
 3. Write the text the way the real messages in that register are written. Match length, greeting, sign-off, line breaks, rhythm, punctuation and word choice. Reuse the repeated phrases where they fit.
 4. Keep the texture. Small non-native habits visible in the examples (a dropped article, short plain sentences, the author's own word order, a lowercase "i") are features. Do not polish them away.
@@ -305,7 +345,7 @@ Whether a message is sent, posted or left as a draft is outside this skill. It o
 
 def _frontmatter(pack: dict) -> str:
     owner, name = pack["owner"], "voice-" + _slug(pack["name"])
-    desc = (f"Write, correct or check short text in {owner}'s own voice: email, direct messages, comments, posts and chat. "
+    desc = (f"Write, correct or check short text in {owner}'s own voice: {_listed(pack, PLURAL)}. "
             f"Built from {owner.split()[0]}'s real messages and measured habits. Use whenever drafting, replying, rewriting or "
             f"reviewing anything {owner.split()[0]} will send or post under that name, in any language the registers cover.")
     return f"---\nname: {name}\ndescription: {json.dumps(desc, ensure_ascii=False)}\n---\n\n"      # quoted: the text has colons
@@ -359,11 +399,14 @@ WHERE_INLINE = "Find the section for that register and language under Registers 
 INSTALL_GROK = (
     "# Installing on a Grok Bot\n\n1. Open a one-to-one chat with the Bot.\n2. Paste the whole content of SKILL.md, including the header between the --- lines.\n"
     "3. Ask the Bot to save it as a private skill.\n4. Enable the skill for that Bot under Private skills.\n\n"
+    "These steps are written from xAI's description of Bots and private skills and have not been tried on a real Bot. If your Bot has no private skills, "
+    "paste the content of `generic/system-prompt.md` into its instructions instead.\n\n"
     "If the Bot says the text is too long, lower `inline_examples` or `inline_budget` in voiceforge.toml, then run pack and compile again.\n")
 INSTALL_CHATGPT = (
     "# Using the voice in ChatGPT\n\nThree ways, from lightest to fullest.\n\n"
     "1. Custom instructions: paste `custom-instructions.md` into the field that asks how ChatGPT should respond. It fits the 1,500 character limit and carries no full examples.\n"
-    "2. A project or a custom GPT: paste `project-instructions.md` as the instructions and upload `knowledge/` as a file. The instructions tell the model to read the file before drafting.\n"
+    "   In ChatGPT: your profile menu, Personalization, Custom instructions.\n"
+    "2. A project or a custom GPT: paste `project-instructions.md` as the instructions and upload the file inside the `knowledge` folder. If the instructions field refuses the text as too long, paste `custom-instructions.md` there and keep the upload. The instructions tell the model to read the file before drafting.\n"
     "3. If your plan has Skills, upload the `.skill` file from the `claude` folder. It is the same open format.\n\n"
     "The knowledge file holds your real messages. A custom GPT that is shared shares that file too, so keep it private or compile with --portable.\n")
 
@@ -372,6 +415,7 @@ def card(pack: dict, budget: int | None = None) -> str:
     """Hard rules, length, greeting and sign-off, then as many scrubbed examples as fit the budget."""
     budget = int(budget or pack.get("settings", {}).get("card_budget", 1500))
     owner, regs = pack["owner"], sorted(pack["registers"], key=lambda r: -r["records"])
+    names = known_names(pack)
     never = sorted({x for r in regs for x in _never(r)})
     lines = [f"Write as {owner}. Short and plain. Imitate the examples, do not polish.",
              "Never: " + "; ".join(never + ["a recap of the other person's message", "an offer of more help"]) + "."]
@@ -384,6 +428,9 @@ def card(pack: dict, budget: int | None = None) -> str:
             line += f", opens \"{st['openers'][0]['form']}\""
         if st["signoffs"] and st["signoffs"][0]["share"] >= 30 and not st["signoffs"][0]["form"].startswith("("):
             line += f", closes \"{st['signoffs'][0]['form']}\""
+        ad = st.get("address") or {}
+        if r["lang"] in profile.ADDRESS and ad.get("formal", 0) + ad.get("informal", 0) >= 5 and not (ad["formal"] and ad["informal"]):
+            line += f", always {profile.ADDRESS[r['lang']][2 if ad['formal'] else 3]}"
         if len("\n".join(lines + [line + "."])) <= budget:
             lines.append(line + ".")
     text = "\n".join(lines)
@@ -392,7 +439,7 @@ def card(pack: dict, budget: int | None = None) -> str:
     for r, e in pool:
         if r["register"] in used:
             continue
-        add = f"\nExample, {SHORT.get(r['register'], r['register']).lower()}: " + " / ".join(x for x in scrub(e["text"]).split("\n") if x.strip())
+        add = f"\nExample, {SHORT.get(r['register'], r['register']).lower()}: " + " / ".join(x for x in scrub(e["text"], names, r["lang"], owner).split("\n") if x.strip())
         if len(text) + len(add) <= budget:
             text += add
             used.add(r["register"])
@@ -400,19 +447,23 @@ def card(pack: dict, budget: int | None = None) -> str:
 
 
 def instruction_block(pack: dict) -> str:
-    """A short block for instruction files. Covers the dev register and points to the skill for the rest."""
+    """A short block for instruction files. Covers the dev register where the pack has one, and points to the skill for the rest."""
     owner, first, name = pack["owner"], pack["owner"].split()[0], skill_name(pack)
-    by = {(r["register"], r["lang"]): r for r in pack["registers"]}
-    reg = by.get(("dev", "en")) or by.get(("chat", "en")) or pack["registers"][0]
-    what = "commit messages, pull request descriptions, review comments and issues" if reg["register"] == "dev" else "anything written in the author's name"
-    keep = [ln for ln in reg["profile"].split("\n") if not ln.startswith(("- Greetings", "- Sign-offs", "- Measured on", "- Repeated phrases"))]
-    never = _never(reg)
-    out = [f"<!-- voiceforge:start {name} -->", f"## Writing as {owner}", "",
-           f"When writing {what} for {first}, write the way {first} does. Measured on {reg['stats']['n']} real {SHORT.get(reg['register'], reg['register']).lower()} texts:", ""] + keep
-    if never:
-        out.append("- Never use: " + ", ".join(never) + ".")
+    reg = next((r for r in pack["registers"] if r["register"] == "dev"), None)
+    out = [f"<!-- voiceforge:start {name} -->", f"## Writing as {owner}", ""]
+    if reg:
+        keep = [ln for ln in reg["profile"].split("\n") if not ln.startswith(("- Greetings", "- Sign-offs", "- Measured on", "- Repeated phrases", "- Addresses"))]
+        never = _never(reg)
+        out += [f"When writing commit messages, pull request descriptions, review comments and issues for {first}, write the way {first} does. "
+                f"Measured on {reg['stats']['n']} of {first}'s own:", ""] + keep
+        if never:
+            out.append("- Never use: " + ", ".join(never) + ".")
+    else:
+        out.append(f"Text that goes out under {first}'s name is written in {first}'s own voice.")
+    rules = pack.get("rules") or {}
+    out += [f"- Always: {x}" for x in rules.get("always", [])] + [f"- Never: {x}" for x in rules.get("never", [])]
     out += ["- No preamble, no summary of what was just done, no offer of more help.",
-            f"- For email, messages, comments and posts, use the skill `{name}`.", "<!-- voiceforge:end -->"]
+            f"- For {_listed(pack, PLURAL)}, use the skill `{name}`." if not reg else f"- For everything else {first} sends or posts, use the skill `{name}`.", "<!-- voiceforge:end -->"]
     return "\n".join(out) + "\n"
 
 
@@ -441,21 +492,6 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from vf import check as checker, retrieve  # noqa: E402
-from vf.records import hash_id  # noqa: E402
-
-
-def recipient_note(recipients, recipient):
-    addr = (recipient or "").strip().lower()
-    if not addr or not recipients:
-        return ""
-    form = lambda f: 'opens with "%s" and closes with "%s"' % (f["opener"], f["signoff"])
-    hit = recipients.get("people", {}).get(hash_id(addr))
-    if hit:
-        return "To this recipient (%d earlier messages) the author %s. Use those forms." % (hit["n"], form(hit))
-    kind = recipients.get("kinds", {}).get(addr.split("@")[-1])
-    if kind:
-        return "To addresses at %s (%d earlier messages) the author %s. Use those forms." % (addr.split("@")[-1], kind["n"], form(kind))
-    return ""
 
 
 def group(a):
@@ -467,7 +503,11 @@ def group(a):
 
 
 def read(path):
-    return sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8")
+    if path == "-":
+        return sys.stdin.read()
+    if not Path(path).is_file():
+        sys.exit(f"no such file: {path}")
+    return Path(path).read_text(encoding="utf-8")
 
 
 def main():
@@ -490,7 +530,7 @@ def main():
     a = p.parse_args()
     if a.cmd == "examples":
         g = group(a)
-        note = recipient_note(g.get("recipients") or {}, a.recipient)
+        note = retrieve.recipient_note(g.get("recipients") or {}, a.recipient)
         if note:
             print(note + "\\n")
         for i, e in enumerate(retrieve.Bank(g["examples"]).nearest(a.situation, a.k), 1):
@@ -514,7 +554,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except BrokenPipeError:
+        sys.stderr.close()
 '''
 BUNDLED = ("records.py", "markers.py", "profile.py", "check.py", "retrieve.py")
 
@@ -575,8 +618,13 @@ def system_text(pack: dict, target: str, register: str, lang: str, rendered: dic
     return files[{"grok-bot": "SKILL.md", "generic": "system-prompt.md", "card": "card.md"}[target]]
 
 
-def compile_pack(pack_dir, out_dir, portable_build: bool = False) -> dict:
+def compile_pack(pack_dir, out_dir, portable_build: bool = False, rules: dict | None = None) -> dict:
+    """`rules` are the house rules of the config as it is now. They replace the ones stored when the pack was built."""
     pack, out = load_pack(pack_dir), Path(out_dir)
+    if rules is not None:
+        pack["rules"] = {k: [str(x) for x in rules.get(k, [])] for k in ("always", "never", "keep")}
+    if not any(r["register"] == "dev" for r in pack["registers"]) and "dev" not in " ".join(NOTES):
+        NOTES.append("the pack has no dev register (commit messages, pull requests), so the instruction files only point to the skill")
     if portable_build:
         pack = portable(pack)
     name, written, rendered = skill_name(pack), {}, render(pack)

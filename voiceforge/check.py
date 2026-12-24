@@ -26,14 +26,31 @@ def check(text: str, st: dict, examples: list[dict] | None = None) -> dict:
         if base.get(mid, 0) == 0:
             hard.append(f"AI marker absent from the author's own writing: {mid} ({markers.by_id(mid)['note']})")
     if m["words"] > target["cap"]:
-        hard.append(f"too long: {m['words']} words, the usual top is about {target['max']}")
+        hard.append(f"too long: {m['words']} words. The author's messages here usually end by {target['max']} words and the limit is {target['cap']}")
     if m["words"] > 6 and detect_lang(text) != lang:
-        hard.append(f"not in {lang}")
-    body = profile.tokens(profile.body_only(text))
-    for ex in examples or []:
-        if _longest_run(body, profile.tokens(profile.body_only(ex["text"]))) >= 12:
-            hard.append("copies a full sentence from one of the examples")
-            break
+        hard.append(f"not in the language of this register ({lang}): the draft reads as {detect_lang(text)}")
+    body = profile.tokens(profile.body_only(text, st.get("learned")))
+    copied = [ex for ex in examples or [] if _longest_run(body, profile.tokens(profile.body_only(ex["text"], st.get("learned")))) >= 12]
+    if len(copied) == 1:      # a sentence the author uses in several messages is the author's own stock wording, not a copy
+        hard.append("copies a full sentence from one of the examples: \"" + " ".join(copied[0]["text"].split())[:70] + "...\"")
+    formal, informal = profile.address(text, lang)
+    a = st.get("address") or {}
+    if lang in profile.ADDRESS and a.get("formal", 0) + a.get("informal", 0) >= 5:
+        f, i = profile.ADDRESS[lang][2:]
+        if informal and not a["informal"]:
+            hard.append(f"addresses the reader informally ({i}): the author only uses {f} in this register")
+        if formal and not a["formal"]:
+            hard.append(f"addresses the reader formally ({f}): the author only uses {i} in this register")
+    if st["n"] >= 30 and m["words"] >= 4:
+        first = re.search(r"[^\W\d_]", profile.body_only(text, st.get("learned")) or text)
+        if first and st.get("starts_lowercase", 50) >= 85 and first.group(0).isupper():
+            soft.append(f"starts with a capital letter: the author starts in lower case in {st['starts_lowercase']}% of messages")
+        if first and st.get("starts_lowercase", 50) <= 3 and first.group(0).islower() and m["opener"] == profile.NO_GREETING:
+            soft.append("starts in lower case: the author does not")
+        if lang == "en" and st.get("lowercase_i", 0) >= 5 and not st.get("uppercase_i") and re.search(r"(?<![A-Za-z'])I(?=[\s,.'’!?]|$)", text):
+            soft.append("a capital \"I\": the author types a lowercase \"i\"")
+        if lang == "en" and st.get("contractions_per_100w", 0) >= 1.5 and m["words"] >= 15 and re.search(r"(?i)\b(cannot|do not|does not|did not|will not|I will|I am|I have|it is|that is|we will|we are)\b", text) and not re.search(r"[a-z]['’](s|re|ll|ve|d|t|m)\b", text, re.I):
+            soft.append("no contractions: the author uses them")
     if m["words"] >= 40:
         draft_rates = markers.rates([text], lang)
         for mid in ("participial_tail", "nominalization", "worth_noting", "stock_closer"):

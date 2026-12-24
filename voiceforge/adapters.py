@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Iterator
 
 from . import clean
-from .records import Record, hash_id, wc
+from .records import REGISTERS, Record, hash_id, wc
 
 EXCERPT = 300
 NOTES: list[str] = []      # hints for the person running ingest: whose text was seen but not read, and why
@@ -106,9 +106,11 @@ def gmail_mbox(path, own_emails: list[str]) -> Iterator[Record]:
         except Exception:
             ts = ""
         first = others[0] if others else ""
+        # What stands under a forward is somebody else's mail being passed on, not a message the author is answering.
+        forwarded = bool(re.match(r"(?i)\s*(fwd?|wg|tr|пересл\w*)\s*:", subject)) or any(clean.HDR2.match(x.strip()) and re.search(r"(?i)forward|пересыл|doorgestuurd|weitergeleitet", x) for x in rest[:3])
         yield Record(
             id=hash_id("gmail", _header(msg, "Message-ID") or subject + ts), source="gmail", register="email", ts=ts,
-            text=text, reply_to=clean.quoted_incoming(rest, EXCERPT), to=hash_id(first) if first else "",
+            text=text, reply_to="" if forwarded else clean.quoted_incoming(rest, EXCERPT), to=hash_id(first) if first else "",
             to_kind=first.split("@")[-1] if first else "", subject=subject[:140],
         )
     if not n and seen:
@@ -258,6 +260,8 @@ def _tg_text(t) -> str:
 
 def telegram(path, own_names: list[str]) -> Iterator[Record]:
     """The person's own messages from a Telegram Desktop JSON export (one chat or a full export)."""
+    if Path(path).is_dir() and (Path(path) / "result.json").exists():
+        path = Path(path) / "result.json"
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     own_id = (data.get("personal_information") or {}).get("user_id")
     own_from = f"user{own_id}" if own_id else None
@@ -321,6 +325,8 @@ def _x_key(text: str) -> str:
 def x_archive(path) -> Iterator[Record]:
     """Own posts and replies from an X archive. Reposts are skipped. A reply to yourself is part of a thread and counts as a post.
     Long posts live in `data/note-tweet.js`; the shortened copy of each in `data/tweets.js` is skipped."""
+    if Path(path).is_file() and Path(path).suffix.lower() == ".js" and (_X_TWEETS.match(Path(path).name) or _X_NOTES.match(Path(path).name)):
+        path = Path(path).parent        # one file of an unpacked archive: its neighbours hold the rest of the posts
     own_ids = {str((e.get("account") or e).get("accountId", "")) for raw in _x_files(path, _X_ACCOUNT) for e in _x_json(raw)} - {""}
     long_starts = []
     for raw in _x_files(path, _X_NOTES):
@@ -425,10 +431,12 @@ def text_files(spec: str) -> Iterator[Record]:
     register, _, path = spec.partition("=")
     if not path:
         raise SystemExit("--text takes register=path, for example post=exports/posts")
+    if register.strip() not in REGISTERS:
+        raise SystemExit(f"--text {spec}: {register.strip()!r} is not a register. Use one of: {', '.join(REGISTERS)}")
     p = Path(path)
     files = sorted(f for f in p.rglob("*") if f.suffix.lower() in (".txt", ".md")) if p.is_dir() else [p]
     for f in files:
-        ts = datetime.fromtimestamp(f.stat().st_mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+        ts = ""      # a text file carries no date of writing: the file's own date is the day it was saved or copied
         for n, part in enumerate(re.split(r"(?m)^\s*---+\s*$", f.read_text(encoding="utf-8", errors="replace"))):
             text = part.strip()
             if text:

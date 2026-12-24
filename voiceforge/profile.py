@@ -12,12 +12,12 @@ STOP = set((
     "will would can could if so but not do does am "
     "и в на с что это как я вы мы не по для за но от к у же бы то а о из "
     "de het een en van ik je u niet voor met dat is zijn we wij te op in").split())
-GREET = re.compile(r"^(hi there|hi|hello|hey|heya|hiya|yo|dear|good (morning|afternoon|evening)|morning|greetings|добрый (день|вечер)|доброе утро|здравствуйте|здравствуй|привет|приветствую|"
+GREET = re.compile(r"^(hi there|hi|hello|hey|heya|hiya|yo|dear|good (morning|afternoon|evening)|morning|greetings|добрый (день|вечер)|доброе утро|здравствуйте|здравствуй|привет|приветствую|уважаем(ый|ая|ые)|дорог(ой|ая|ие)|"
                    r"beste|hoi|hallo|geachte|goedemorgen|goedemiddag|goedenavond|dag|liebe[rs]?|guten (tag|morgen|abend)|sehr geehrte[rs]?|servus|moin|grüß gott|"
                    r"bonjour|bonsoir|salut|ch[èe]re?|hola|buen[oa]s (d[ií]as|tardes)|estimad[oa]|ciao|buongiorno|gentile)(?![^\W\d_])", re.I)
 TITLE = re.compile(r"^(frau|herr|mr|mrs|ms|miss|dr|prof|mevrouw|meneer|madame|monsieur|господин|госпожа)\b\.?", re.I)
 CLOSE = re.compile(r"^(kind regards|best regards|warm regards|warmly|regards|best|all the best|best wishes|thanks|thank you|many thanks|thanks in advance|thanks a lot|thanks again|thx|tnx|ty|cheers|sincerely|yours|talk soon|br|"
-                   r"с уважением|спасибо|заранее спасибо|благодарю|всего доброго|хорошего дня|до связи|на связи|обнимаю|"
+                   r"с уважением|с наилучшими пожеланиями|с наилучшими|всего наилучшего|спасибо|заранее спасибо|благодарю|всего доброго|хорошего дня|до связи|на связи|обнимаю|"
                    r"met vriendelijke groet|met vriendelijke groeten|vriendelijke groet|groet|groeten|groetjes|alvast bedankt|bedankt|mvg|"
                    r"viele grüße|mit freundlichen grüßen|freundliche grüße|herzliche grüße|beste grüße|liebe grüße|schöne grüße|viele liebe grüße|gruß|grüße|lg|vg|mfg|danke|vielen dank|besten dank|"
                    r"cordialement|bien cordialement|bien à vous|merci|saludos|un saludo|gracias|cordiali saluti|grazie)(\s*[,!.]|\s*[:;=]-?[)D]|\s*=\))?(\s*,?\s+[^\W\d_][^\W\d_.]{0,14}\.?)?$", re.I)
@@ -180,10 +180,27 @@ def text_metrics(text: str, learned: dict | None = None) -> dict:
     }
 
 
-def stats(texts: list[str], lang: str) -> dict:
+ADDRESS = {   # formal and informal address of the reader, in the languages that mark it
+    "de": (r"(?<=[a-zäöüß,;] )(Sie|Ihnen|Ihre?[mnrs]?)\b", r"(?i)\b(du|dir|dich|dein(e|en|em|er|es)?|euch|euer|eure)\b", "Sie", "du"),
+    "ru": (r"(?i)\b(вы|вас|вам|вами|ваш(а|е|и|его|ей|ему|им|их)?)\b", r"(?i)\b(ты|тебя|тебе|тобой|тво(й|я|ё|и|его|ей|ему|им|их))\b", "вы", "ты"),
+    "nl": (r"(?i)\b(u|uw)\b", r"(?i)\b(je|jij|jou|jouw)\b", "u", "je"),
+}
+
+
+def address(text: str, lang: str) -> tuple[bool, bool]:
+    """Whether the text addresses its reader formally, informally (or both)."""
+    if lang not in ADDRESS:
+        return False, False
+    formal, informal = ADDRESS[lang][:2]
+    return bool(re.search(formal, text or "")), bool(re.search(informal, text or ""))
+
+
+def stats(texts: list[str], lang: str, register: str | None = None) -> dict:
     n = len(texts)
     words = [wc(t) for t in texts]
-    learned = learn_forms(texts)
+    # Greeting and closing lines are a thing of mail and messages. In posts, commits and chat turns a short last line is content.
+    learned = learn_forms(texts) if register in (None, "email", "dm") else {"close": [], "greet": []}
+    addr = [address(t, lang) for t in texts]
     core = [body_only(t, learned) for t in texts]
     sent = [sentences(c) for c in core]
     sl = [wc(s) for ss in sent for s in ss if wc(s) > 1]
@@ -201,6 +218,7 @@ def stats(texts: list[str], lang: str) -> dict:
         "short_sentence_share": round(100 * sum(1 for x in sl if x <= 4) / len(sl)) if sl else 0,
         "paragraphs": pct([max(1, len(re.split(r"\n\s*\n", c))) for c in core], .5),
         "learned": learned,
+        "address": {"formal": sum(1 for f, _ in addr if f), "informal": sum(1 for _, i in addr if i)},
         "openers": top([opener(t, learned) for t in texts]),
         "signoffs": top([signoff(t, learned) for t in texts]),
         "never_typed": [name for name, pat in HABITS.items() if n >= 30 and not count(pat)],
@@ -245,6 +263,15 @@ def render(st: dict, register: str) -> str:
         if st["lowercase_i"] > 2:
             out.append(f"- A lowercase \"i\" appears ({st['lowercase_i']} times against {st['uppercase_i']} capital). Keep it where it fits.")
     out.append("- Emoticons typed: " + ", ".join(f"{e['form']} ({e['count']})" for e in st["emoticons"]) + ". No other emoji." if st["emoticons"] else "- No emoji or emoticons.")
+    a = st.get("address") or {}
+    if st["lang"] in ADDRESS and a.get("formal", 0) + a.get("informal", 0) >= 5:
+        f, i = ADDRESS[st["lang"]][2:]
+        if not a["informal"]:
+            out.append(f"- Addresses the reader formally ({f}) in every message that addresses them ({a['formal']}). Never {i} in this register.")
+        elif not a["formal"]:
+            out.append(f"- Addresses the reader informally ({i}) in every message that addresses them ({a['informal']}). Never {f} in this register.")
+        else:
+            out.append(f"- Addresses the reader formally ({f}) in {a['formal']} messages and informally ({i}) in {a['informal']}. Go by the message being answered and by the examples.")
     if st.get("never_typed"):
         out.append("- Never typed in these messages, so never write one: " + ", ".join(st["never_typed"]) + ".")
     if st["phrases"]:

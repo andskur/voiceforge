@@ -17,7 +17,8 @@ from . import llm, markers
 from .compile import LANG, load_pack
 from .records import hash_id, wc
 
-NOUN = {"email": "email", "dm": "direct message", "comment": "comment on a post", "post": "post", "chat": "chat message"}
+NOUN = {"email": "email", "dm": "direct message", "comment": "comment on a post", "post": "post", "chat": "chat message",
+        "xpost": "post on X", "xreply": "reply on X", "dev": "commit message, pull request description or review comment"}
 
 
 def a(noun: str) -> str:

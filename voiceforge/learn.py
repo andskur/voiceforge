@@ -21,7 +21,19 @@ from .records import hash_id, wc
 
 
 def inbox_path(pack_name: str) -> Path:
+    """Where a new pair is written: the folder in VOICEFORGE_INBOX, or ~/.voiceforge/inbox."""
     return Path(os.environ.get("VOICEFORGE_INBOX", "~/.voiceforge/inbox")).expanduser() / f"{pack_name}.jsonl"
+
+
+def inbox_paths(pack_name: str) -> list[Path]:
+    """Every place a pair for this pack may have been written: the default inbox in the home folder, the folder in
+    VOICEFORGE_INBOX, and the `inbox` folder of the workspace the command runs in. Learn reads them all."""
+    found = [Path("~/.voiceforge/inbox").expanduser() / f"{pack_name}.jsonl", inbox_path(pack_name), Path("inbox") / f"{pack_name}.jsonl"]
+    out = []
+    for p in found:
+        if p.resolve() not in [q.resolve() for q in out]:
+            out.append(p)
+    return out
 
 
 def log(path, draft: str, final: str, register: str, lang: str, reply_to: str = "", note: str = "") -> dict:
@@ -98,18 +110,39 @@ def _top(counter: Counter, need: int, limit: int = 8) -> list[dict]:
 
 def _load(path: Path, bad: list | None = None) -> list[dict]:
     """Rows of a JSON-lines file. A line that is not a JSON object is skipped and counted, because an inbox is filled by hand and by paste."""
-    out = []
-    for line in (path.read_text(encoding="utf-8").splitlines() if path.exists() else []):
-        if not line.strip():
+    out, lines = [], (path.read_text(encoding="utf-8-sig").splitlines() if path.exists() else [])
+    i = 0
+    while i < len(lines):
+        line = lines[i].strip().replace("\u201c", '"').replace("\u201d", '"') if lines[i].strip()[:1] in ("{", "\u201c") or '\u201c' in lines[i][:3] else lines[i].strip()
+        start = i
+        i += 1
+        if not line or line.startswith("```"):
             continue
+        if "{" in line and not line.startswith("{"):
+            line = line[line.index("{"):]             # "Here is the line: {...}"
+        row = None
         try:
             row = json.loads(line)
         except json.JSONDecodeError:
-            row = None
+            if line.startswith("{"):                  # an object pasted over several lines: read on to the brace that closes it
+                buf = line
+                for j in range(i, min(len(lines), i + 40)):
+                    buf += "\n" + lines[j]
+                    try:
+                        row = json.loads(buf, strict=False)
+                        i = j + 1
+                        break
+                    except json.JSONDecodeError:
+                        continue
+                if row is None:
+                    try:
+                        row = json.loads(line.replace("\u201c", '"').replace("\u201d", '"'), strict=False)
+                    except json.JSONDecodeError:
+                        row = None
         if isinstance(row, dict):
             out.append(row)
         elif bad is not None:
-            bad.append(line)
+            bad.append(f"{path.name} line {start + 1}: {lines[start].strip()[:60]}")
     return out
 
 
@@ -158,4 +191,4 @@ def learn(pack_dir, inboxes: list, explain=None, min_support: int = 2, keep: int
         d = root / "registers" / group
         (d / "corrections.jsonl").write_text("".join(json.dumps(c, ensure_ascii=False) + "\n" for c in corrections[-keep:]), encoding="utf-8")
     (root / "learned.json").write_text(json.dumps(learned, ensure_ascii=False, indent=1), encoding="utf-8")
-    return {"new": new, "total": len(rows), "groups": learned, "skipped": dict(skipped), "bad_lines": len(bad)}
+    return {"new": new, "total": len(rows), "groups": learned, "skipped": dict(skipped), "bad_lines": len(bad), "bad": bad}
