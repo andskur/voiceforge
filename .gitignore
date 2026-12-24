@@ -10,3 +10,7 @@ __pycache__/
 *.egg-info/
 .venv/
 /tests/tmp/
+/out-portable/
+/lenses/
+/build/
+/dist/

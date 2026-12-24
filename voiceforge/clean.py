@@ -23,13 +23,20 @@ def emails(s):
 def who(s):
     return re.sub(r"<.*?>|\"", "", s or "").strip()
 
-def html_to_text(h):
-    h = re.sub(r"(?is)<(script|style|head)\b.*?</\1>", "", h)
-    h = re.sub(r"(?is)<blockquote\b.*", "\n> \n", h)
+def _plain(h):
     h = re.sub(r"(?i)<br\s*/?>", "\n", h)
     h = re.sub(r"(?i)</(div|p|li|tr|h[1-6])>", "\n", h)
     h = re.sub(r"(?s)<[^>]+>", "", h)
     return _html.unescape(h).replace("\xa0", " ")
+
+def html_to_text(h):
+    """Text of an HTML body. Everything from the first blockquote on is the quoted history: it is kept, marked with '>'."""
+    h = re.sub(r"(?is)<(script|style|head)\b.*?</\1>", "", h)
+    m = re.search(r"(?i)<blockquote\b", h)
+    if not m:
+        return _plain(h)
+    quoted = "\n".join("> " + ln.strip() for ln in _plain(h[m.start():]).split("\n") if ln.strip())
+    return _plain(h[:m.start()]) + "\n" + (quoted or "> ") + "\n"
 
 def norm_lines(text):
     text = text or ""
@@ -56,6 +63,19 @@ def split_quote(text):
             break
     own = lines[:cut]
     rest = lines[cut:]
+    if rest and rest[0].strip().startswith(">"):
+        # An answer written between the quoted lines: what is not quoted, up to the next quote header, is the author's.
+        between, stop = [], len(rest)
+        for i, ln in enumerate(rest):
+            s = ln.strip()
+            if HDR1.match(s) or HDR2.match(s) or (HDRF.match(s) and any(HDRN.match(x.strip()) for x in rest[i + 1:i + 5])):
+                stop = i
+                break
+            if not s.startswith(">"):
+                between.append(ln)
+        if any(x.strip() and not SIG.match(x.strip()) for x in between):
+            own = own + [""] + between
+            rest = [ln for ln in rest[:stop] if ln.strip().startswith(">")] + rest[stop:]
     while own and not own[-1].strip():
         own.pop()
     if rest and rest[0].strip().startswith(">") and own:

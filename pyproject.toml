@@ -1,8 +1,11 @@
 [project]
 name = "voiceforge"
-version = "0.2.0"
+version = "0.4.0"
 description = "Turns a person's own writing into voice skills for AI assistants"
 requires-python = ">=3.11"
+license = {text = "MIT"}
+readme = "README.md"
+authors = [{name = "Andrew Skurlatov"}]
 dependencies = []
 
 [project.scripts]
@@ -16,4 +19,4 @@ build-backend = "setuptools.build_meta"
 packages = ["voiceforge"]
 
 [tool.setuptools.package-data]
-voiceforge = ["data/*.json"]
+voiceforge = ["data/*.json", "data/*.toml"]

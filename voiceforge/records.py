@@ -7,13 +7,13 @@ import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-REGISTERS = ("email", "dm", "comment", "post", "chat")
+REGISTERS = ("email", "dm", "comment", "post", "chat", "xpost", "xreply", "dev")
 
 
 @dataclass
 class Record:
     id: str
-    source: str            # gmail, claude, chatgpt, linkedin, telegram
+    source: str            # gmail, claude, chatgpt, linkedin, telegram, x, github, text
     register: str          # one of REGISTERS
     ts: str                # ISO 8601 date and time
     text: str              # what the person typed, cleaned

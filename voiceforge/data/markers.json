@@ -1,5 +1,5 @@
 {
- "version": "0.1.0",
+ "version": "0.1.1",
  "updated": "2026-12-18",
  "markers": [
   {
@@ -20,7 +20,7 @@
    "kind": "ai",
    "level": "formatting",
    "lang": "en",
-   "evidence": "reader",
+   "evidence": "reader study",
    "source": "https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing",
    "note": "Spaced en dash used as an aside.",
    "filter": true,
@@ -46,7 +46,7 @@
    "kind": "ai",
    "level": "register",
    "lang": "en",
-   "evidence": "reader",
+   "evidence": "reader study",
    "source": "https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing",
    "note": "Stock courtesy openers.",
    "filter": true,
@@ -59,7 +59,7 @@
    "kind": "ai",
    "level": "register",
    "lang": "en",
-   "evidence": "reader",
+   "evidence": "reader study",
    "source": "https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing",
    "note": "Stock closers and offers of further help.",
    "filter": false,
@@ -85,7 +85,7 @@
    "kind": "ai",
    "level": "discourse",
    "lang": "en",
-   "evidence": "reader",
+   "evidence": "reader study",
    "source": "https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing",
    "note": "Signposting phrases.",
    "filter": false,
@@ -124,7 +124,7 @@
    "kind": "ai",
    "level": "formatting",
    "lang": "any",
-   "evidence": "reader",
+   "evidence": "reader study",
    "source": "https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing",
    "note": "Bold markers, headings or bullet lists inside a short message.",
    "filter": true,
@@ -138,7 +138,7 @@
    "level": "formatting",
    "lang": "any",
    "evidence": "anecdote",
-   "source": "",
+   "source": "observation, no published source",
    "note": "A body that starts with 'Subject:' is a pasted AI draft.",
    "filter": true,
    "last_verified": "2026-12",
@@ -187,7 +187,7 @@
    "level": "formatting",
    "lang": "en",
    "evidence": "anecdote",
-   "source": "",
+   "source": "observation, no published source",
    "note": "A lowercase standalone 'i'. Keep where the person does it.",
    "filter": false,
    "last_verified": "2026-12",
@@ -200,7 +200,7 @@
    "level": "formatting",
    "lang": "any",
    "evidence": "anecdote",
-   "source": "",
+   "source": "observation, no published source",
    "note": "Typed emoticons such as :) or =).",
    "filter": false,
    "last_verified": "2026-12",
@@ -231,5 +231,6 @@
    "last_verified": "2026-12",
    "metric": "phrase_bank"
   }
- ]
+ ],
+ "dropped": []
 }

@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.make_fixtures import build
-from voiceforge import cli, compile as compiler, llm, pipeline
+from voiceforge import cli, compile as compiler, llm
 from voiceforge.style import Scorer
 
 STUB = Path(__file__).with_name("stub_model.py")
@@ -165,7 +165,7 @@ class ContrastEvalTest(unittest.TestCase):
     def test_contrast_in_targets(self):
         grok = (self.out / "grok-bot/SKILL.md").read_text(encoding="utf-8")
         self.assertIn("Default draft. Do not write like this:", grok)
-        self.assertLessEqual(len(grok), 31500)
+        self.assertLessEqual(len(grok), 30000)
         ref = (self.out / "claude/voice-sam/references/email.en.md").read_text(encoding="utf-8")
         self.assertEqual(ref.count("### Contrast "), 4)
         for t in self._rows("registers/email.en/contrast.jsonl"):

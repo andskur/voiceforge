@@ -15,10 +15,11 @@ DEFAULTS = {
     "owner": "the author", "own_emails": [], "own_names": [],
     "cutoff": {"email": "", "dm": "", "comment": "", "post": "", "chat": "", "short_words": 40},
     "pack": {"name": "voice", "min_records": 8, "bank_size": 60, "inline_examples": 10, "inline_contrast": 2,
-             "contrast_per_group": 4, "inline_budget": 30000, "heldout_share": 0.1},
-    "models": {},
+             "contrast_per_group": 4, "inline_budget": 30000, "card_budget": 1500, "heldout_share": 0.1},
+    "models": {}, "rules": {"always": [], "never": [], "keep": []}, "markers_path": "", "desk": {"mailboxes": {}}, "eval": {},
 }
-LONG = {"post": 600}
+LONG = {"post": 600, "dev": 400, "xpost": 300, "xreply": 120}
+ADAPTER_FLAGS = ("pasted", "ai:coauthored")
 
 
 def load_config(path) -> dict:
@@ -30,6 +31,8 @@ def load_config(path) -> dict:
                 cfg[k].update(v)
             else:
                 cfg[k] = v
+    if cfg.get("markers_path"):
+        markers.use(str(Path(path).parent / cfg["markers_path"]))
     return cfg
 
 
@@ -39,7 +42,7 @@ def annotate(records: list[Record], cfg: dict) -> list[Record]:
     for r in records:
         r.words = wc(r.text)
         r.lang = r.lang or detect_lang(r.text)
-        flags = [f for f in r.flags if f == "pasted"]
+        flags = [f for f in r.flags if f in ADAPTER_FLAGS]
         flags += ["ai:" + m for m in markers.hits(r.text, r.lang, "ai", filter_only=True)]
         if r.words > LONG.get(r.register, 250):
             flags.append("long")
@@ -58,6 +61,15 @@ def annotate(records: list[Record], cfg: dict) -> list[Record]:
 
 def kept(r: Record) -> bool:
     return r.keep if r.keep is not None else not r.flags
+
+
+def provenance(r: Record) -> str:
+    """typed, AI-drafted or unknown. Text the author corrected after a model wrote it lives in the feedback inbox, never here."""
+    if any(f.startswith("ai:") for f in r.flags):
+        return "AI-drafted"
+    if any(f in ("after_cutoff", "pasted") for f in r.flags):
+        return "unknown"
+    return "typed"
 
 
 def summary(records: list[Record]) -> str:
@@ -79,10 +91,10 @@ def write_review(records: list[Record], path) -> None:
     """A tab-separated list to read and edit. Put y or n in the first column to override."""
     with open(path, "w", encoding="utf-8", newline="") as fh:
         w = csv.writer(fh, delimiter="\t")
-        w.writerow(["keep", "id", "auto", "flags", "register", "lang", "date", "words", "text"])
+        w.writerow(["keep", "id", "auto", "flags", "provenance", "register", "lang", "date", "words", "text"])
         for r in sorted(records, key=lambda r: (r.register, r.lang, r.ts)):
             w.writerow(["" if r.keep is None else ("y" if r.keep else "n"), r.id, "keep" if not r.flags else "set aside",
-                        ",".join(r.flags), r.register, r.lang, r.ts[:10], r.words, " / ".join(r.text.split("\n"))[:220]])
+                        ",".join(r.flags), provenance(r), r.register, r.lang, r.ts[:10], r.words, " / ".join(r.text.split("\n"))[:220]])
 
 
 def apply_review(records: list[Record], path) -> int:
@@ -120,6 +132,27 @@ def _example(r: Record) -> dict:
     return {"id": r.id, "date": r.ts[:7], "source": r.source, "words": r.words, "reply_to": r.reply_to, "text": r.text}
 
 
+def _forms(recs: list[Record]) -> tuple[str, str]:
+    top = lambda values: Counter(values).most_common(1)[0][0]
+    return top([profile.opener(r.text) for r in recs]), top([profile.signoff(r.text).split(" / ")[0] for r in recs])
+
+
+def recipients(recs: list[Record], min_messages: int = 3) -> dict:
+    """Greeting and sign-off per recipient and per kind of recipient, where the author wrote to them often enough.
+    Recipients stay hashed. A host that knows the address can look the hash up; nothing here names anyone."""
+    by_to, by_kind = defaultdict(list), defaultdict(list)
+    for r in recs:
+        if r.to:
+            by_to[r.to].append(r)
+        if r.to_kind:
+            by_kind[r.to_kind].append(r)
+    usual = _forms(recs) if recs else ("", "")
+    people = {h: {"n": len(v), "opener": _forms(v)[0], "signoff": _forms(v)[1]} for h, v in by_to.items() if len(v) >= min_messages}
+    kinds = {k: {"n": len(v), "opener": _forms(v)[0], "signoff": _forms(v)[1]} for k, v in by_kind.items()
+             if len(v) >= max(5, min_messages) and _forms(v) != usual}
+    return {"usual": {"opener": usual[0], "signoff": usual[1]}, "people": people, "kinds": kinds}
+
+
 def build_pack(records: list[Record], cfg: dict, out_dir) -> dict:
     out, p = Path(out_dir), cfg["pack"]
     groups: dict = defaultdict(list)
@@ -141,13 +174,14 @@ def build_pack(records: list[Record], cfg: dict, out_dir) -> dict:
         (d / "profile.md").write_text(profile.render(st, reg) + "\n", encoding="utf-8")
         write_jsonl(d / "examples.jsonl", [_example(r) for r in bank])
         write_jsonl(d / "heldout.jsonl", [_example(r) for r in held])
+        (d / "recipients.json").write_text(json.dumps(recipients(rest), ensure_ascii=False, indent=1), encoding="utf-8")
         registers.append({"register": reg, "lang": lang, "records": len(rest), "bank": len(bank), "heldout": len(held)})
     aside = Counter(f for r in records if not kept(r) for f in (r.flags or ["manual"]))
     manifest = {
         "name": p["name"], "owner": cfg["owner"], "created": date.today().isoformat(), "voiceforge": __version__,
         "marker_base": markers.load()["version"], "registers": registers,
         "sources": dict(Counter(r.source for r in records if kept(r))), "set_aside": dict(aside), "cutoff": cfg["cutoff"],
-        "settings": dict(p),
+        "settings": dict(p), "rules": {k: [str(x) for x in cfg.get("rules", {}).get(k, [])] for k in ("always", "never", "keep")},
     }
     out.mkdir(parents=True, exist_ok=True)
     (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")

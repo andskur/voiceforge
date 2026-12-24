@@ -10,7 +10,6 @@ never from the held-out records, so the evaluation stays clean.
 """
 from __future__ import annotations
 
-import json
 import math
 from pathlib import Path
 
@@ -21,6 +20,10 @@ from .records import hash_id, wc
 NOUN = {"email": "email", "dm": "direct message", "comment": "comment on a post", "post": "post", "chat": "chat message"}
 
 
+def a(noun: str) -> str:
+    return ("an " if noun[:1] in "aeiou" else "a ") + noun
+
+
 def _fence(text: str) -> str:
     return "~~~text\n" + (text or "").strip() + "\n~~~"
 
@@ -29,7 +32,7 @@ def brief_prompt(ex: dict, register: str, lang: str) -> str:
     noun = NOUN.get(register, "message")
     answered = f"The message it answers:\n\n{_fence(ex['reply_to'])}\n\n" if ex.get("reply_to") else ""
     return (
-        f"You will see a {noun} written in {LANG.get(lang, lang)}" + (", and the message it answers" if answered else "") + ". "
+        f"You will see {a(noun)} written in {LANG.get(lang, lang)}" + (", and the message it answers" if answered else "") + ". "
         f"Write a brief that lets someone else write the same {noun} without seeing it.\n\n"
         "Rules:\n"
         "- Say what the message has to do and list every fact it carries: names, dates, numbers, decisions, asks, commitments.\n"
